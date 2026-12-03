@@ -10,7 +10,8 @@ sorted by impact, max 10 bullets per section.
 ## Repo & Environment Quirks
 - `npm test` runs `npm run build` via `pretest` -> No need to run `npm run build` separately before `npm test`.
 - Team uses 5 Windows laptops + 1 Linux machine -> Use `node:path`, LF line endings (`.gitattributes`), and Node built-ins (no native C++ deps or `pg_dump`).
-- `apps/client` is currently a stub (`package.json` only) -> Milestone 3 UI work goes here per `docs/PRD.md`.
+- `apps/client` Vite reads root `.env` via `envDir: '../..'` -> Keep `VITE_API_URL` in root `.env`; `npm test` uses `node --experimental-strip-types` so `client.test.ts` works on Node `22.6`–`22.17` too.
+- `app-server` `/health` reads `Date.now()` before `await getCloudTime()` -> Clamp `< 2000 ms` `local - cloud` difference as RTT rather than OS clock skew.
 
 ## Mistakes to Avoid
 - Do not bypass `setval()` after restoring explicit IDs in PostgreSQL -> Reset sequences for `users` and `messages` inside the restore transaction.

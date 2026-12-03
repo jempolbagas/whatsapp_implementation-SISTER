@@ -7,19 +7,20 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "npm -w @wa-sister/shared run build && npm -w @wa-sister/app-server run build && npm -w @wa-sister/backup-server run build",
+    "build": "npm -w @wa-sister/shared run build && npm -w @wa-sister/app-server run build && npm -w @wa-sister/backup-server run build && npm -w @wa-sister/client run build",
     "db:push": "node packages/shared/dist/db/migrate.js",
     "db:seed": "node packages/shared/dist/db/seed.js",
     "db:wipe": "node packages/shared/dist/db/wipe.js",
     "dev:app": "node apps/app-server/dist/index.js",
     "dev:backup": "node apps/backup-server/dist/index.js",
+    "dev:client": "npm -w @wa-sister/client run dev",
     "backup:health": "node apps/backup-server/dist/cli.js health",
     "backup:full": "node apps/backup-server/dist/cli.js full",
     "backup:list": "node apps/backup-server/dist/cli.js list",
     "backup:restore": "node apps/backup-server/dist/cli.js restore",
     "smoke": "node scripts/smoke-neon-hotspot.mjs",
     "pretest": "npm run build",
-    "test": "node --test packages/shared/dist/lib/shared.test.js apps/app-server/dist/app.test.js apps/backup-server/dist/app.test.js"
+    "test": "node --experimental-strip-types --test packages/shared/dist/lib/shared.test.js apps/app-server/dist/app.test.js apps/backup-server/dist/app.test.js apps/client/src/api/client.test.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.3.16",

@@ -340,7 +340,7 @@ Every team device copies `.env.example` to `.env` (gitignored) and fills only th
 | `DATABASE_URL` | App Server, Backup Server, DB Scripts | `postgresql://USER:PASS@ep-xxx-pooler.REGION.aws.neon.tech/neondb?sslmode=require` | Neon **pooled** URL shared by Cloud DB Manager |
 | `JWT_SECRET` | App Server | `replace-with-32-plus-char-random-secret` | HS256 signing secret |
 | `BACKUP_API_KEY` | App Server, Backup Server | `sister-demo-backup-key-2026` | Shared `x-backup-key` secret across App Servers & Backup PC |
-| `BACKUP_PC_URL` | App Server, Smoke Test | `http://192.168.43.10:4000` | Backup PC's LAN IPv4 on shared hotspot |
+| `BACKUP_PC_URL` | App Server, Backup CLI, Smoke Test | `http://192.168.43.10:4000` | Backup PC's LAN IPv4 on shared hotspot (use `http://127.0.0.1:4000` on the Backup PC itself) |
 | `BACKUP_DIR` | Backup Server | `./backups` | Local disk directory on Backup PC |
 | `APP_SERVER_HOST` | App Server | `127.0.0.1` | Localhost-only binding on user's laptop |
 | `APP_SERVER_PORT` | App Server | `3001` | Local HTTP API port |

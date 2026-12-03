@@ -41,7 +41,7 @@ On every device, copy `.env.example` to `.env` at the repo root and set the vari
 | :--- | :---: | :--- |
 | **Client + App Server** | 4 | `DATABASE_URL=<shared-neon-url>`<br>`JWT_SECRET=<shared-or-local-32+-char-secret>`<br>`NODE_NAME=laptop-<name>` (e.g. `laptop-bagas`, `laptop-yasmin`)<br>`CLOCK_SKEW_MS=0` (for Scene 2: e.g. `+7200000` on node 1, `-10800000` on node 2)<br>`BACKUP_PC_URL=http://<BACKUP_PC_IP>:4000`<br>`BACKUP_API_KEY=<shared-backup-key>`<br>`VITE_API_URL=http://localhost:3001` |
 | **Cloud DB Manager** | 1 | `DATABASE_URL=<shared-neon-url>`<br>`SEED_DEFAULT_PASSWORD=SisterDemo2026!` |
-| **Backup Storage PC** | 1 | `DATABASE_URL=<shared-neon-url>`<br>`BACKUP_API_KEY=<shared-backup-key>`<br>`BACKUP_DIR=./backups`<br>`BACKUP_SERVER_HOST=0.0.0.0`<br>`BACKUP_SERVER_PORT=4000` |
+| **Backup Storage PC** | 1 | `DATABASE_URL=<shared-neon-url>`<br>`BACKUP_API_KEY=<shared-backup-key>`<br>`BACKUP_PC_URL=http://127.0.0.1:4000`<br>`BACKUP_DIR=./backups`<br>`BACKUP_SERVER_HOST=0.0.0.0`<br>`BACKUP_SERVER_PORT=4000` |
 
 ---
 
@@ -179,7 +179,7 @@ curl -s -i -X POST http://localhost:3001/backups/request \
    ```bash
    npm run db:wipe
    ```
-2. **Observe UI Failure State:** On `bagas`'s browser, polling/sending fails with `401` (`USER_NOT_FOUND`) and displays the database wiped/unavailable alert with **Return to sign in**; logging in returns `401` because `users` is empty.
+2. **Observe UI Failure State:** On `bagas`'s browser, 2s polling (`GET /messages`) clears the active thread to empty (`200 []`). Attempting to **send a message** (`POST /messages`) fails with `401` (`USER_NOT_FOUND`) and displays the wiped-database alert with **Return to sign in**; reloading the page (`GET /auth/me`) redirects to sign-in, and logging in returns `401` because `users` is empty.
 3. **Idempotent Restore (Backup Storage PC — run twice with the `<full-filename>` from `npm run backup:list`):**
    ```bash
    npm run backup:restore -- <full-filename>

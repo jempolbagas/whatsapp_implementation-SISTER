@@ -64,3 +64,35 @@ export function computeTickedClock(
 export function shortChecksum(sha256: string): string {
   return sha256.slice(0, 12);
 }
+
+export function resolveEffectiveClockSkewMs(
+  declaredSkewMs: number,
+  localSystemTimeIso: string,
+  cloudDbTimeIso: string,
+): number {
+  if (declaredSkewMs !== 0) return declaredSkewMs;
+  const localMs = Date.parse(localSystemTimeIso);
+  const cloudMs = Date.parse(cloudDbTimeIso);
+  if (Number.isNaN(localMs) || Number.isNaN(cloudMs)) return 0;
+  const measured = localMs - cloudMs;
+  // Filter out normal Neon RTT/cold-wake jitter (~100-800 ms) since app-server reads Date.now() before querying Neon.
+  return Math.abs(measured) >= 2000 ? measured : 0;
+}
+
+export function updateClockAnchorFromCloudTime(
+  prev: ClockAnchor | null,
+  cloudDbTimeIso: string,
+  nowMs = Date.now(),
+): ClockAnchor | null {
+  const cloudMs = Date.parse(cloudDbTimeIso);
+  if (Number.isNaN(cloudMs)) return prev;
+  const skew = prev
+    ? prev.clockSkewMs
+    : resolveEffectiveClockSkewMs(0, new Date(nowMs).toISOString(), cloudDbTimeIso);
+  return {
+    baseCloudMs: cloudMs,
+    baseLocalMs: prev ? cloudMs + skew : nowMs,
+    fetchedAtMs: nowMs,
+    clockSkewMs: skew,
+  };
+}

@@ -101,6 +101,10 @@ export function createApiClient(opts?: { baseUrl?: string; fetchImpl?: typeof fe
       throw new ApiError(msg, res.status, code, data);
     }
 
+    if (data === null) {
+      throw new ApiError('Invalid JSON response', res.status, 'INVALID_JSON');
+    }
+
     return data as T;
   }
 

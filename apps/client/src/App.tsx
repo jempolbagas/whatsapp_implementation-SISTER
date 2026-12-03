@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiError,
   type AuthSession,
@@ -8,9 +8,14 @@ import {
   loadSession,
   saveSession,
 } from './api/client.ts';
-import { type ClockAnchor, computeTickedClock, formatHms } from './lib/format.ts';
+import type { DbState } from './components/ClockSync.tsx';
+import {
+  type ClockAnchor,
+  resolveEffectiveClockSkewMs,
+  updateClockAnchorFromCloudTime,
+} from './lib/format.ts';
 import { ChatPage } from './pages/ChatPage.tsx';
-import { type DbState, LoginPage } from './pages/LoginPage.tsx';
+import { LoginPage } from './pages/LoginPage.tsx';
 
 export function App() {
   const [session, setSession] = useState<AuthSession | null>(() => loadSession());
@@ -18,7 +23,8 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [dbState, setDbState] = useState<DbState>('connecting');
   const [clockAnchor, setClockAnchor] = useState<ClockAnchor | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const authVerifyAbortRef = useRef<AbortController | null>(null);
+  const activeTokenRef = useRef<string | null>(session?.token ?? null);
 
   const refreshHealth = useCallback(async () => {
     const wakingTimer = window.setTimeout(() => {
@@ -33,51 +39,54 @@ export function App() {
         setDbState('connected');
         const cloudMs = Date.parse(data.cloudDbTime);
         const localMs = Date.parse(data.localSystemTime);
+        const effectiveSkewMs = resolveEffectiveClockSkewMs(
+          data.clockSkewMs,
+          data.localSystemTime,
+          data.cloudDbTime,
+        );
         setClockAnchor({
           baseCloudMs: Number.isNaN(cloudMs) ? now : cloudMs,
-          baseLocalMs: Number.isNaN(localMs) ? now + data.clockSkewMs : localMs,
+          baseLocalMs: Number.isNaN(localMs) ? now + effectiveSkewMs : localMs,
           fetchedAtMs: now,
-          clockSkewMs: data.clockSkewMs,
+          clockSkewMs: effectiveSkewMs,
         });
       } else {
         setDbState('unreachable');
+        setClockAnchor(null);
       }
     } catch {
       setDbState('offline');
+      setClockAnchor(null);
     } finally {
       window.clearTimeout(wakingTimer);
     }
   }, []);
 
   const syncCloudTime = useCallback((cloudDbTimeIso: string) => {
-    const cloudMs = Date.parse(cloudDbTimeIso);
-    if (Number.isNaN(cloudMs)) return;
+    if (Number.isNaN(Date.parse(cloudDbTimeIso))) return;
     const now = Date.now();
-    setClockAnchor((prev) => {
-      const skew = prev?.clockSkewMs ?? 0;
-      return {
-        baseCloudMs: cloudMs,
-        baseLocalMs: now + skew,
-        fetchedAtMs: now,
-        clockSkewMs: skew,
-      };
-    });
+    setDbState('connected');
+    setClockAnchor((prev) => updateClockAnchorFromCloudTime(prev, cloudDbTimeIso, now));
   }, []);
 
   // Verify restored session on mount
   useEffect(() => {
     if (!session) return;
+    const initialToken = session.token;
     const controller = new AbortController();
+    authVerifyAbortRef.current = controller;
     api
-      .getMe(session.token, controller.signal)
+      .getMe(initialToken, controller.signal)
       .then((res) => {
-        const updated = { token: session.token, user: res.user };
+        if (controller.signal.aborted || activeTokenRef.current !== initialToken) return;
+        const updated = { token: initialToken, user: res.user };
         saveSession(updated);
         setSession(updated);
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || activeTokenRef.current !== initialToken) return;
         if (err instanceof ApiError && err.status === 401) {
+          activeTokenRef.current = null;
           clearSession();
           setSession(null);
           setLoginNotice(
@@ -96,23 +105,11 @@ export function App() {
     void refreshHealth();
   }, [refreshHealth]);
 
-  useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-
   const nodeName = health?.nodeName ?? 'local-app-server';
-  const clockSkewMs = clockAnchor?.clockSkewMs ?? health?.clockSkewMs ?? 0;
-
-  let cloudHms = formatHms(new Date(nowMs));
-  let localHms = formatHms(new Date(nowMs + clockSkewMs));
-  if (clockAnchor) {
-    const ticked = computeTickedClock(clockAnchor, nowMs);
-    cloudHms = formatHms(ticked.cloudNow);
-    localHms = formatHms(ticked.localNow);
-  }
 
   function handleLoginSuccess(nextSession: AuthSession) {
+    authVerifyAbortRef.current?.abort();
+    activeTokenRef.current = nextSession.token;
     saveSession(nextSession);
     setLoginNotice('');
     setSession(nextSession);
@@ -120,6 +117,8 @@ export function App() {
   }
 
   function handleLogout(reason = '') {
+    authVerifyAbortRef.current?.abort();
+    activeTokenRef.current = null;
     clearSession();
     setSession(null);
     setLoginNotice(reason);
@@ -131,7 +130,7 @@ export function App() {
       <LoginPage
         nodeName={nodeName}
         dbState={dbState}
-        cloudClockHms={cloudHms}
+        clockAnchor={clockAnchor}
         initialError={loginNotice}
         onSuccess={handleLoginSuccess}
         onRefreshHealth={refreshHealth}
@@ -143,9 +142,8 @@ export function App() {
     <ChatPage
       session={session}
       nodeName={nodeName}
-      clockSkewMs={clockSkewMs}
-      cloudHms={cloudHms}
-      localHms={localHms}
+      dbState={dbState}
+      clockAnchor={clockAnchor}
       onRefreshHealth={refreshHealth}
       onSyncCloudTime={syncCloudTime}
       onLogout={handleLogout}

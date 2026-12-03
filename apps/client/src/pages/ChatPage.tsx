@@ -14,13 +14,8 @@ import {
   api,
   clearSession,
 } from '../api/client.ts';
-import {
-  formatHm,
-  formatHms,
-  formatOffset,
-  formatSkewChip,
-  shortChecksum,
-} from '../lib/format.ts';
+import { ClockSyncPopover, type DbState } from '../components/ClockSync.tsx';
+import { type ClockAnchor, formatHm, formatHms, shortChecksum } from '../lib/format.ts';
 
 interface BannerState {
   type: 'success' | 'danger';
@@ -32,9 +27,8 @@ interface BannerState {
 interface ChatPageProps {
   session: AuthSession;
   nodeName: string;
-  clockSkewMs: number;
-  cloudHms: string;
-  localHms: string;
+  dbState: DbState;
+  clockAnchor: ClockAnchor | null;
   onRefreshHealth: () => Promise<void>;
   onSyncCloudTime: (cloudDbTimeIso: string) => void;
   onLogout: (reason?: string) => void;
@@ -43,9 +37,8 @@ interface ChatPageProps {
 export function ChatPage({
   session,
   nodeName,
-  clockSkewMs,
-  cloudHms,
-  localHms,
+  dbState,
+  clockAnchor,
   onRefreshHealth,
   onSyncCloudTime,
   onLogout,
@@ -60,21 +53,20 @@ export function ChatPage({
   const [banner, setBanner] = useState<BannerState | null>(null);
   const [wiped, setWiped] = useState(false);
   const [backupLoading, setBackupLoading] = useState(false);
-  const [healthChecking, setHealthChecking] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [clockPopoverOpen, setClockPopoverOpen] = useState(false);
 
-  const clockPopoverRef = useRef<HTMLDivElement>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const drawerCloseBtnRef = useRef<HTMLButtonElement>(null);
   const mobilePeersBtnRef = useRef<HTMLButtonElement>(null);
-  const pollInFlightRef = useRef(false);
+  const isNearBottomRef = useRef(true);
+  const activePeerIdRef = useRef<number | null>(null);
+  const threadVersionRef = useRef(0);
+  const manualRefreshAbortRef = useRef<AbortController | null>(null);
   const prevLastMsgIdRef = useRef<number | null>(null);
-  const prevPeerIdRef = useRef<number | null>(null);
 
   const activePeer = peers.find((p) => p.id === selectedPeerId) ?? null;
 
@@ -159,12 +151,16 @@ export function ChatPage({
   }, [session.token, session.user.id, handleUnauthorized, handleApiFailure]);
 
   const fetchThread = useCallback(
-    async (peerId: number, signal?: AbortSignal, isManual = false) => {
-      if (pollInFlightRef.current && !isManual) return;
-      pollInFlightRef.current = true;
+    async (peerId: number, version: number, signal: AbortSignal) => {
       try {
         const res = await api.getMessages(session.token, peerId, signal);
-        if (signal?.aborted) return;
+        if (
+          signal.aborted ||
+          activePeerIdRef.current !== peerId ||
+          threadVersionRef.current !== version
+        ) {
+          return;
+        }
         onSyncCloudTime(res.cloudDbTime);
         setThreads((prev) => ({ ...prev, [peerId]: res.messages }));
         setLoadedThreads((prev) => ({ ...prev, [peerId]: true }));
@@ -172,7 +168,6 @@ export function ChatPage({
         const latest = res.messages.length > 0 ? res.messages[res.messages.length - 1] : null;
         if (
           latest &&
-          prevPeerIdRef.current === peerId &&
           prevLastMsgIdRef.current !== null &&
           latest.id !== prevLastMsgIdRef.current
         ) {
@@ -180,10 +175,8 @@ export function ChatPage({
         }
         prevLastMsgIdRef.current = latest ? latest.id : null;
       } catch (err) {
-        if (signal?.aborted) return;
+        if (signal.aborted || activePeerIdRef.current !== peerId) return;
         handleApiFailure(err, 'Failed to load messages');
-      } finally {
-        pollInFlightRef.current = false;
       }
     },
     [session.token, onSyncCloudTime, handleApiFailure],
@@ -194,35 +187,35 @@ export function ChatPage({
     if (!selectedPeerId || wiped) return;
 
     const controller = new AbortController();
-    prevPeerIdRef.current = selectedPeerId;
+    activePeerIdRef.current = selectedPeerId;
     const existing = threads[selectedPeerId];
     prevLastMsgIdRef.current =
       existing && existing.length > 0 ? existing[existing.length - 1].id : null;
 
-    void fetchThread(selectedPeerId, controller.signal);
+    let inFlight = false;
+    const runPoll = async () => {
+      if (inFlight || controller.signal.aborted) return;
+      inFlight = true;
+      try {
+        await fetchThread(selectedPeerId, threadVersionRef.current, controller.signal);
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void runPoll();
 
     const intervalId = window.setInterval(() => {
-      void fetchThread(selectedPeerId, controller.signal);
+      void runPoll();
     }, 2000);
 
     return () => {
       controller.abort();
       window.clearInterval(intervalId);
+      manualRefreshAbortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPeerId, session.token, wiped, fetchThread]);
-
-  // Sync native/polyfilled popover toggle state for aria-expanded
-  useEffect(() => {
-    const el = clockPopoverRef.current;
-    if (!el) return;
-    const onToggle = (e: Event) => {
-      const toggleEvent = e as ToggleEvent;
-      setClockPopoverOpen(toggleEvent.newState === 'open');
-    };
-    el.addEventListener('toggle', onToggle);
-    return () => el.removeEventListener('toggle', onToggle);
-  }, []);
 
   // Mobile drawer Escape key
   useEffect(() => {
@@ -237,19 +230,22 @@ export function ChatPage({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [drawerOpen]);
 
-  // Smart auto-scroll when thread changes or new messages arrive near bottom
+  // Smart auto-scroll when thread opens or new messages arrive while near bottom
   const activeMessages = selectedPeerId ? threads[selectedPeerId] ?? [] : [];
   const activeLoaded = selectedPeerId ? Boolean(loadedThreads[selectedPeerId]) : false;
   const lastMsgId = activeMessages.length > 0 ? activeMessages[activeMessages.length - 1].id : null;
 
+  function handleMessagesScroll() {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }
+
   useEffect(() => {
     const el = messagesScrollRef.current;
-    if (!el || !selectedPeerId) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom < 80 || lastAnimatedMsgId !== null) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [selectedPeerId, lastMsgId, lastAnimatedMsgId]);
+    if (!el || !selectedPeerId || !isNearBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [selectedPeerId, activeLoaded, lastMsgId]);
 
   function openMobileDrawer() {
     setDrawerOpen(true);
@@ -279,21 +275,18 @@ export function ChatPage({
 
   async function handleManualRefresh() {
     if (!selectedPeerId || manualRefreshing || wiped) return;
+    const peerId = selectedPeerId;
+    manualRefreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    manualRefreshAbortRef.current = controller;
     setManualRefreshing(true);
     try {
-      await fetchThread(selectedPeerId, undefined, true);
+      await fetchThread(peerId, threadVersionRef.current, controller.signal);
     } finally {
-      setManualRefreshing(false);
-    }
-  }
-
-  async function handleCheckHealth() {
-    if (healthChecking) return;
-    setHealthChecking(true);
-    try {
-      await onRefreshHealth();
-    } finally {
-      setHealthChecking(false);
+      if (manualRefreshAbortRef.current === controller) {
+        manualRefreshAbortRef.current = null;
+        setManualRefreshing(false);
+      }
     }
   }
 
@@ -329,21 +322,26 @@ export function ChatPage({
     const body = draft.trim();
     if (!body) return;
 
+    const peerId = selectedPeerId;
     setSending(true);
     try {
-      const res = await api.sendMessage(session.token, selectedPeerId, body);
+      const res = await api.sendMessage(session.token, peerId, body);
       setThreads((prev) => {
-        const list = prev[selectedPeerId] ?? [];
+        const list = prev[peerId] ?? [];
         if (list.some((m) => m.id === res.message.id)) return prev;
-        return { ...prev, [selectedPeerId]: [...list, res.message] };
+        return { ...prev, [peerId]: [...list, res.message] };
       });
-      setLoadedThreads((prev) => ({ ...prev, [selectedPeerId]: true }));
-      prevLastMsgIdRef.current = res.message.id;
-      setLastAnimatedMsgId(res.message.id);
+      setLoadedThreads((prev) => ({ ...prev, [peerId]: true }));
+      if (activePeerIdRef.current === peerId) {
+        threadVersionRef.current += 1;
+        isNearBottomRef.current = true;
+        prevLastMsgIdRef.current = res.message.id;
+        setLastAnimatedMsgId(res.message.id);
+      }
       setDraft('');
       window.requestAnimationFrame(() => {
         syncTextareaFallback();
-        if (messagesScrollRef.current) {
+        if (messagesScrollRef.current && activePeerIdRef.current === peerId) {
           messagesScrollRef.current.scrollTop = messagesScrollRef.current.scrollHeight;
         }
       });
@@ -363,9 +361,6 @@ export function ChatPage({
       e.currentTarget.form?.requestSubmit();
     }
   }
-
-  const skewChip = formatSkewChip(clockSkewMs);
-  const clockBtnText = skewChip ? `${cloudHms} ${skewChip}` : cloudHms;
 
   return (
     <div id="workspaceView" className="workspace-view">
@@ -453,6 +448,10 @@ export function ChatPage({
                     className="peer-btn"
                     aria-current={isSelected ? 'true' : undefined}
                     onClick={() => {
+                      activePeerIdRef.current = peer.id;
+                      threadVersionRef.current += 1;
+                      manualRefreshAbortRef.current?.abort();
+                      isNearBottomRef.current = true;
                       setSelectedPeerId(peer.id);
                       setLastAnimatedMsgId(null);
                       closeMobileDrawer(false);
@@ -531,35 +530,12 @@ export function ChatPage({
               </button>
             ) : null}
 
-            <button
-              id="clockSyncBtn"
-              type="button"
-              className={`btn btn-secondary clock-btn tabular${clockSkewMs !== 0 ? ' is-skewed' : ''}`}
-              {...({ commandfor: 'clockPopover', command: 'toggle-popover' } as Record<
-                string,
-                string
-              >)}
-              aria-expanded={clockPopoverOpen}
-              aria-controls="clockPopover"
-              aria-label="Clock sync proof"
-            >
-              <svg
-                className="icon-sm"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="9" />
-                <polyline points="12 7 12 12 15 14" />
-              </svg>
-              <span id="clockBtnLabel" className="clock-btn-text">
-                {clockBtnText}
-              </span>
-            </button>
+            <ClockSyncPopover
+              nodeName={nodeName}
+              dbState={dbState}
+              clockAnchor={clockAnchor}
+              onRefreshHealth={onRefreshHealth}
+            />
 
             <button
               id="backupBtn"
@@ -597,58 +573,6 @@ export function ChatPage({
             </button>
           </div>
         </header>
-
-        <div
-          id="clockPopover"
-          ref={clockPopoverRef}
-          className="clock-popover"
-          {...({ popover: 'auto' } as Record<string, string>)}
-        >
-          <h2 className="clock-popover-title">Clock sync proof</h2>
-          <p className="clock-popover-desc">
-            Neon TIMESTAMPTZ DEFAULT NOW() orders every message regardless of laptop clock drift.
-          </p>
-          <div className="clock-kv-list">
-            <div className="clock-kv-row">
-              <span className="clock-kv-key">Local node</span>
-              <span id="popNodeName" className="clock-kv-val tabular">
-                {nodeName}
-              </span>
-            </div>
-            <div className="clock-kv-row">
-              <span className="clock-kv-key">Cloud DB time</span>
-              <span id="popCloudTime" className="clock-kv-val tabular">
-                {cloudHms}
-              </span>
-            </div>
-            <div className="clock-kv-row">
-              <span className="clock-kv-key">Local node time</span>
-              <span id="popLocalTime" className="clock-kv-val tabular">
-                {localHms}
-              </span>
-            </div>
-            <div className="clock-kv-row">
-              <span className="clock-kv-key">Measured offset</span>
-              <span
-                id="popClockOffset"
-                className={`clock-kv-val tabular${clockSkewMs !== 0 ? ' is-skewed' : ''}`}
-              >
-                {formatOffset(clockSkewMs)}
-              </span>
-            </div>
-          </div>
-          <div className="clock-popover-footer">
-            <button
-              id="checkHealthBtn"
-              type="button"
-              className="btn btn-secondary"
-              disabled={healthChecking}
-              onClick={handleCheckHealth}
-            >
-              {healthChecking ? 'Checking...' : 'Check /health'}
-            </button>
-          </div>
-        </div>
 
         <main className="main-stage">
           <div id="bannerSlot" className="banner-slot" aria-live="polite">
@@ -720,6 +644,7 @@ export function ChatPage({
                 role="log"
                 aria-live="polite"
                 aria-relevant="additions"
+                onScroll={handleMessagesScroll}
               >
                 {wiped || (activeLoaded && activeMessages.length === 0) ? (
                   <p className="messages-empty">

@@ -20,7 +20,7 @@
     "backup:restore": "node apps/backup-server/dist/cli.js restore",
     "smoke": "node scripts/smoke-neon-hotspot.mjs",
     "pretest": "npm run build",
-    "test": "node --test packages/shared/dist/lib/shared.test.js apps/app-server/dist/app.test.js apps/backup-server/dist/app.test.js apps/client/src/api/client.test.ts"
+    "test": "node --experimental-strip-types --test packages/shared/dist/lib/shared.test.js apps/app-server/dist/app.test.js apps/backup-server/dist/app.test.js apps/client/src/api/client.test.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.3.16",

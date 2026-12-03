@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { computeTickedClock, formatOffset, formatSkewChip } from '../lib/format.ts';
+import {
+  computeTickedClock,
+  formatOffset,
+  formatSkewChip,
+  resolveEffectiveClockSkewMs,
+  updateClockAnchorFromCloudTime,
+} from '../lib/format.ts';
 import { ApiError, createApiClient } from './client.ts';
 
 describe('client api & formatters', () => {
@@ -155,6 +161,22 @@ describe('client api & formatters', () => {
     );
   });
 
+  it('requestJson throws INVALID_JSON when a 200 OK response returns non-JSON body', async () => {
+    const client = createApiClient({
+      baseUrl: 'http://localhost:3001',
+      fetchImpl: async () =>
+        new Response('<!doctype html><html><body>Vite</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        }),
+    });
+    await assert.rejects(
+      () => client.login('bagas', 'SisterDemo2026!'),
+      (err: unknown) =>
+        err instanceof ApiError && err.status === 200 && err.code === 'INVALID_JSON',
+    );
+  });
+
   it('formatOffset, formatSkewChip, and computeTickedClock format sync and skew accurately', () => {
     assert.equal(formatOffset(0), '0 ms (in sync)');
     assert.equal(formatOffset(7_200_000), '+2h 00m 00s (skewed)');
@@ -176,5 +198,58 @@ describe('client api & formatters', () => {
     const ticked = computeTickedClock(anchor, 505_000);
     assert.equal(ticked.cloudNow.getTime(), 1_005_000);
     assert.equal(ticked.localNow.getTime(), 8_205_000);
+  });
+
+  it('resolveEffectiveClockSkewMs prioritizes declared skew, filters Neon RTT, and surfaces real OS skew', () => {
+    assert.equal(
+      resolveEffectiveClockSkewMs(
+        7_200_000,
+        '2026-11-30T09:42:10.000Z',
+        '2026-11-30T09:42:10.500Z',
+      ),
+      7_200_000,
+    );
+    assert.equal(
+      resolveEffectiveClockSkewMs(0, '2026-11-30T09:42:10.000Z', '2026-11-30T09:42:10.650Z'),
+      0,
+    );
+    assert.equal(
+      resolveEffectiveClockSkewMs(0, '2026-11-30T09:42:15.000Z', '2026-11-30T09:42:10.000Z'),
+      5_000,
+    );
+    assert.equal(resolveEffectiveClockSkewMs(0, 'not-a-date', '2026-11-30T09:42:10.000Z'), 0);
+  });
+
+  it('updateClockAnchorFromCloudTime avoids double-counting real OS skew and handles initial/invalid inputs', () => {
+    const cloudIso = '2026-11-30T10:00:00.000Z';
+    const cloudMs = Date.parse(cloudIso);
+    const skewMs = 7_200_000;
+    const skewedNowMs = cloudMs + skewMs;
+
+    const prev = {
+      baseCloudMs: cloudMs - 60_000,
+      baseLocalMs: cloudMs - 60_000 + skewMs,
+      fetchedAtMs: skewedNowMs - 60_000,
+      clockSkewMs: skewMs,
+    };
+
+    const updated = updateClockAnchorFromCloudTime(prev, cloudIso, skewedNowMs);
+    assert.deepEqual(updated, {
+      baseCloudMs: cloudMs,
+      baseLocalMs: cloudMs + skewMs,
+      fetchedAtMs: skewedNowMs,
+      clockSkewMs: skewMs,
+    });
+
+    const initial = updateClockAnchorFromCloudTime(null, cloudIso, skewedNowMs);
+    assert.deepEqual(initial, {
+      baseCloudMs: cloudMs,
+      baseLocalMs: skewedNowMs,
+      fetchedAtMs: skewedNowMs,
+      clockSkewMs: skewMs,
+    });
+
+    assert.equal(updateClockAnchorFromCloudTime(prev, 'not-a-date', skewedNowMs), prev);
+    assert.equal(updateClockAnchorFromCloudTime(null, 'not-a-date', skewedNowMs), null);
   });
 });

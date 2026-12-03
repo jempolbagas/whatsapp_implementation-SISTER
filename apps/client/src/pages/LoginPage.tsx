@@ -1,12 +1,12 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import { ApiError, type AuthSession, api } from '../api/client.ts';
-
-export type DbState = 'connecting' | 'waking' | 'connected' | 'unreachable' | 'offline';
+import { type DbState, useTickedClock } from '../components/ClockSync.tsx';
+import type { ClockAnchor } from '../lib/format.ts';
 
 interface LoginPageProps {
   nodeName: string;
   dbState: DbState;
-  cloudClockHms: string;
+  clockAnchor: ClockAnchor | null;
   initialError?: string;
   onSuccess: (session: AuthSession) => void;
   onRefreshHealth: () => Promise<void>;
@@ -15,11 +15,12 @@ interface LoginPageProps {
 export function LoginPage({
   nodeName,
   dbState,
-  cloudClockHms,
+  clockAnchor,
   initialError = '',
   onSuccess,
   onRefreshHealth,
 }: LoginPageProps) {
+  const { cloudHms } = useTickedClock(clockAnchor);
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -81,7 +82,7 @@ export function LoginPage({
   let dbLabel = 'Connected';
   let dbClass = 'health-val';
   let clockClass = 'health-val tabular';
-  let clockDisplay = cloudClockHms || '--:--:--';
+  let clockDisplay = cloudHms || '--:--:--';
 
   if (dbState === 'connecting') {
     dbLabel = 'Checking...';

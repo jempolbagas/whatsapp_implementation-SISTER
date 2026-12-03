@@ -708,16 +708,7 @@ textarea:focus-visible {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: 0 12px 32px rgba(16, 26, 23, 0.12);
-}
-
-@supports not selector(:popover-open) {
-  .clock-popover:not(.\:popover-open) {
-    display: none;
-  }
-}
-
-.clock-popover:is(:popover-open, .\:popover-open) {
-  display: block;
+  z-index: 40;
 }
 
 .clock-popover-title {

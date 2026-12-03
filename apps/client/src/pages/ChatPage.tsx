@@ -9,8 +9,8 @@ import {
 import {
   ApiError,
   type AuthSession,
-  type AuthUser,
   type MessageItem,
+  type PeerUser,
   api,
   clearSession,
 } from '../api/client.ts';
@@ -43,7 +43,7 @@ export function ChatPage({
   onSyncCloudTime,
   onLogout,
 }: ChatPageProps) {
-  const [peers, setPeers] = useState<AuthUser[]>([]);
+  const [peers, setPeers] = useState<PeerUser[]>([]);
   const [peersLoading, setPeersLoading] = useState(true);
   const [peersError, setPeersError] = useState<string | null>(null);
   const [selectedPeerId, setSelectedPeerId] = useState<number | null>(null);

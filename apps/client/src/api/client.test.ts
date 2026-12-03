@@ -145,6 +145,38 @@ describe('client api & formatters', () => {
     );
   });
 
+  it('getUsers sends Bearer token to /users and returns peer directory without email', async () => {
+    let seenUrl = '';
+    let authHeader = '';
+    const client = createApiClient({
+      baseUrl: 'http://localhost:3001',
+      fetchImpl: async (url, init) => {
+        seenUrl = String(url);
+        authHeader = new Headers(init?.headers).get('Authorization') ?? '';
+        return new Response(
+          JSON.stringify({
+            users: [
+              { id: 1, username: 'bagas' },
+              { id: 2, username: 'yasmin' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      },
+    });
+
+    const result = await client.getUsers('tok-123');
+    assert.equal(seenUrl, 'http://localhost:3001/users');
+    assert.equal(authHeader, 'Bearer tok-123');
+    assert.deepEqual(result, {
+      users: [
+        { id: 1, username: 'bagas' },
+        { id: 2, username: 'yasmin' },
+      ],
+    });
+    assert.equal(result.users.every((u) => !('email' in u)), true);
+  });
+
   it('requestUserBackup preserves 502 BACKUP_UNREACHABLE', async () => {
     const client = createApiClient({
       baseUrl: 'http://localhost:3001',

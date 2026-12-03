@@ -128,7 +128,7 @@ flowchart TD
 
 ---
 
-## 5. Exact UI Screen List (`apps/client` — To Build)
+## 5. Exact UI Screen List (`apps/client`)
 
 The React + Vite + Tailwind CSS SPA uses a focused 2-screen flow tailored for the live presentation.
 
@@ -193,7 +193,7 @@ whsatsapp implement-SISTER/
 │           └── contracts/
 │               └── schemas.ts     # Shared Zod request/response schemas & TS types
 ├── apps/
-│   ├── app-server/                # Implemented & tested: local Hono HTTP API (needs GET /users email removal)
+│   ├── app-server/                # Implemented & tested: local Hono HTTP API (GET /users projects { id, username } only)
 │   │   ├── package.json
 │   │   ├── tsconfig.json
 │   │   └── src/
@@ -208,7 +208,7 @@ whsatsapp implement-SISTER/
 │   │       ├── app.ts             # Hono app factory (x-backup-key, snapshots, restore)
 │   │       ├── cli.ts             # Cross-OS CLI (health, full, list, restore)
 │   │       └── app.test.ts        # Node test runner: auth, isolation, tamper 422, idempotency, setval
-│   └── client/                    # Stub (package.json only — to build: React + Vite + Tailwind SPA)
+│   └── client/                    # Implemented & tested: React + Vite SPA
 └── scripts/
     └── smoke-neon-hotspot.mjs     # Live Neon TLS + concurrent pool + Backup PC hotspot check
 ```
@@ -340,7 +340,7 @@ Every team device copies `.env.example` to `.env` (gitignored) and fills only th
 | `DATABASE_URL` | App Server, Backup Server, DB Scripts | `postgresql://USER:PASS@ep-xxx-pooler.REGION.aws.neon.tech/neondb?sslmode=require` | Neon **pooled** URL shared by Cloud DB Manager |
 | `JWT_SECRET` | App Server | `replace-with-32-plus-char-random-secret` | HS256 signing secret |
 | `BACKUP_API_KEY` | App Server, Backup Server | `sister-demo-backup-key-2026` | Shared `x-backup-key` secret across App Servers & Backup PC |
-| `BACKUP_PC_URL` | App Server, Smoke Test | `http://192.168.43.10:4000` | Backup PC's LAN IPv4 on shared hotspot |
+| `BACKUP_PC_URL` | App Server, Backup CLI, Smoke Test | `http://192.168.43.10:4000` | Backup PC's LAN IPv4 on shared hotspot (use `http://127.0.0.1:4000` on the Backup PC itself) |
 | `BACKUP_DIR` | Backup Server | `./backups` | Local disk directory on Backup PC |
 | `APP_SERVER_HOST` | App Server | `127.0.0.1` | Localhost-only binding on user's laptop |
 | `APP_SERVER_PORT` | App Server | `3001` | Local HTTP API port |
@@ -396,6 +396,6 @@ Verify across live hotspot before presentation rehearsal:
 
 ## 11. Remaining Build & Rehearsal Roadmap
 
-1. **Tighten Peer Directory Privacy (`apps/app-server`):** Update `GET /users` in `apps/app-server/src/app.ts` to project `{ id, username }` only (excluding `email`) and update `apps/app-server/src/app.test.ts` to assert `email` is omitted on `GET /users`.
-2. **Build Client SPA (`apps/client`):** Implement React + Vite + Tailwind CSS UI (Login screen, Peer sidebar, 2s polling + Refresh chat thread, Clock Sync pill, **Backup My Data** trigger, and Neon cold-start / DB-wipe states).
-3. **Live Smoke & 6-Device Hotspot Rehearsal:** Run `npm test`, run `npm run smoke` across Neon + hotspot, and rehearse all 5 scenes across the 5 Windows + 1 Linux team machines.
+1. ~~**Tighten Peer Directory Privacy (`apps/app-server`):**~~ **Done.** `GET /users` in `apps/app-server/src/app.ts` projects `{ id, username }` only (excluding `email`), verified by `apps/app-server/src/app.test.ts`.
+2. ~~**Build Client SPA (`apps/client`):**~~ **Done.** Implemented and tested React + Vite SPA (Login screen, Peer sidebar, 2s polling + Refresh chat thread, Clock Sync popover, **Backup My Data** trigger, and Neon cold-start / DB-wipe states).
+3. **Live Smoke & 6-Device Hotspot Rehearsal:** Run `npm test`, run `npm run smoke` across Neon + hotspot, and rehearse all 5 scenes across the 5 Windows + 1 Linux team machines using `docs/demo-runbook.md`.

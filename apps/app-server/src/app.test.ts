@@ -114,11 +114,17 @@ describe('app-server integration', () => {
     const usersBody = (await usersRes.json()) as { users: Array<Record<string, unknown>> };
     assert.equal(usersBody.users.length, 6);
     assert.equal(usersBody.users.every((u) => !('passwordHash' in u)), true);
+    assert.equal(usersBody.users.every((u) => !('email' in u)), true);
+    assert.equal(usersBody.users.every((u) => !('createdAt' in u)), true);
+    assert.deepEqual(Object.keys(usersBody.users[0] ?? {}).sort(), ['id', 'username']);
 
     const meRes = await serverA.request('/auth/me', {
       headers: { authorization: `Bearer ${bagas.token}` },
     });
     assert.equal(meRes.status, 200);
+    const meBody = (await meRes.json()) as { user: Record<string, unknown> };
+    assert.equal(meBody.user.email, 'bagas@student.uns.ac.id');
+    assert.equal('passwordHash' in meBody.user, false);
   });
 
   it('enforces strict anti-IDOR 403 guards across messages, conversations, and backups', async () => {

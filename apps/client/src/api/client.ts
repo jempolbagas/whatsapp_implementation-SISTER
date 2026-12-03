@@ -14,6 +14,11 @@ export interface AuthUser {
   createdAt: string;
 }
 
+export interface PeerUser {
+  id: number;
+  username: string;
+}
+
 export interface AuthSession {
   token: string;
   user: AuthUser;
@@ -147,8 +152,8 @@ export function createApiClient(opts?: { baseUrl?: string; fetchImpl?: typeof fe
       });
     },
 
-    getUsers(token: string, signal?: AbortSignal): Promise<{ users: AuthUser[] }> {
-      return requestJson<{ users: AuthUser[] }>('/users', {
+    getUsers(token: string, signal?: AbortSignal): Promise<{ users: PeerUser[] }> {
+      return requestJson<{ users: PeerUser[] }>('/users', {
         method: 'GET',
         token,
         signal,

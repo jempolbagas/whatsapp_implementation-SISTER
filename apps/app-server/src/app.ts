@@ -40,6 +40,11 @@ const safeUserColumns = {
   createdAt: users.createdAt,
 };
 
+const peerUserColumns = {
+  id: users.id,
+  username: users.username,
+};
+
 function parsePositiveInt(raw: string | undefined): number | null {
   if (!raw || !/^\d+$/.test(raw)) return null;
   const n = Number(raw);
@@ -177,7 +182,7 @@ export function createAppServer(opts: AppServerOptions) {
   });
 
   app.get('/users', async (c) => {
-    const rows = await opts.db.select(safeUserColumns).from(users).orderBy(asc(users.id));
+    const rows = await opts.db.select(peerUserColumns).from(users).orderBy(asc(users.id));
     return c.json({ users: rows });
   });
 

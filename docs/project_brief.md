@@ -41,8 +41,8 @@ While the assignment allows XAMPP, Laragon, or any HTTP stack, the team locked *
 
 | Component (PDF §2) | Count | Technology | Current Repo Status |
 | :--- | :---: | :--- | :--- |
-| **Client UI** | 4 users | **React + Vite + Tailwind CSS** (2s HTTP polling + manual refresh) | Stub (`apps/client/package.json` only — next build target) |
-| **Local Application Server** | 4 nodes | **Node.js v22 LTS + Hono + `hono/jwt` + `zod` + Drizzle ORM** | Implemented & tested (`apps/app-server`); needs `GET /users` projection tightened to `{ id, username }` |
+| **Client UI** | 4 users | **React + Vite + Tailwind CSS** (2s HTTP polling + manual refresh) | Implemented & tested (`apps/client`) |
+| **Local Application Server** | 4 nodes | **Node.js v22 LTS + Hono + `hono/jwt` + `zod` + Drizzle ORM** | Implemented & tested (`apps/app-server`; `GET /users` projects `{ id, username }` only) |
 | **Cloud Database (`Server utama`)** | 1 | **Neon Cloud PostgreSQL** (`sslmode=require`, `pg` pool `max: 3`) | Schema, seed, wipe, and shared contracts implemented (`packages/shared`) |
 | **Backup Storage (`Modifikasi`)** | 1 PC | **Node.js v22 LTS + Hono + `node:fs/promises` + SHA-256 JSON snapshots** | Implemented & tested (`apps/backup-server`) |
 

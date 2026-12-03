@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { computeTickedClock, formatOffset, formatSkewChip } from '../lib/format.ts';
+import { ApiError, createApiClient } from './client.ts';
+
+describe('client api & formatters', () => {
+  it('getHealth parses 200 and 503 health payloads and throws status 0 on network failure', async () => {
+    const okPayload = {
+      nodeName: 'laptop-bagas',
+      localSystemTime: '2026-11-30T09:42:10.000Z',
+      rawSystemTime: '2026-11-30T09:42:10.000Z',
+      clockSkewMs: 0,
+      cloudDbTime: '2026-11-30T09:42:10.000Z',
+      dbReachable: true,
+    };
+
+    const client200 = createApiClient({
+      baseUrl: 'http://localhost:3001',
+      fetchImpl: async () =>
+        new Response(JSON.stringify(okPayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+    const res200 = await client200.getHealth();
+    assert.equal(res200.dbReachable, true);
+    assert.equal(res200.nodeName, 'laptop-bagas');
+
+    const errPayload = { ...okPayload, cloudDbTime: null, dbReachable: false };
+    const client503 = createApiClient({
+      baseUrl: 'http://localhost:3001',
+      fetchImpl: async () =>
+        new Response(JSON.stringify(errPayload), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+    const res503 = await client503.getHealth();
+    assert.equal(res503.dbReachable, false);
+    assert.equal(res503.cloudDbTime, null);
+
+    const clientNetErr = createApiClient({
+      baseUrl: 'http://localhost:3001',
+      fetchImpl: async () => {
+        throw new TypeError('fetch failed');
+      },
+    });
+    await assert.rejects(
+      () => clientNetErr.getHealth(),
+      (err: unknown) => err instanceof ApiError && err.status === 0 && err.code === 'NETWORK_ERROR',
+    );
+  });
+
+  it('login posts identifier and password and throws ApiError(401) on invalid credentials', async () => {
+    let seenUrl = '';
+    let seenBody = '';
+    const client = createApiClient({
+      baseUrl: 'http://localhost:3001/',
+      fetchImpl: async (url, init) => {
+        seenUrl = String(url);
+        seenBody = String(init?.body ?? '');
+        return new Response(
+          JSON.stringify({
+            token: 'jwt-token',
+            user: {
+              id: 1,
+              username: 'bagas',
+              email: 'bagas@student.uns.ac.id',
+              createdAt: '2026-11-30T09:00:00.000Z',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      },
+    });
+
+    const session = await client.login('bagas', 'SisterDemo2026!');
+    assert.equal(seenUrl, 'http://localhost:3001/auth/login');
+    assert.deepEqual(JSON.parse(seenBody), { identifier: 'bagas', password: 'SisterDemo2026!' });
+    assert.equal(session.token, 'jwt-token');
+    assert.equal(session.user.username, 'bagas');
+
+    const failClient = createApiClient({
+      baseUrl: 'http://localhost:3001',
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ error: 'Invalid username/email or password' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+    await assert.rejects(
+      () => failClient.login('bagas', 'wrong'),
+      (err: unknown) => err instanceof ApiError && err.status === 401,
+    );
+  });
+
+  it('sendMessage sends Bearer token and strictly { recipientId, body }, preserving 401 USER_NOT_FOUND', async () => {
+    let authHeader = '';
+    let payload: Record<string, unknown> = {};
+    const client = createApiClient({
+      baseUrl: 'http://localhost:3001',
+      fetchImpl: async (_url, init) => {
+        const headers = new Headers(init?.headers);
+        authHeader = headers.get('Authorization') ?? '';
+        payload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            message: {
+              id: 10,
+              senderId: 1,
+              recipientId: 2,
+              body: 'Hello',
+              createdAt: '2026-11-30T09:45:00.000Z',
+            },
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      },
+    });
+
+    await client.sendMessage('tok-123', 2, 'Hello');
+    assert.equal(authHeader, 'Bearer tok-123');
+    assert.deepEqual(Object.keys(payload).sort(), ['body', 'recipientId']);
+    assert.equal('senderId' in payload, false);
+    assert.equal('clientTimestamp' in payload, false);
+
+    const wipedClient = createApiClient({
+      baseUrl: 'http://localhost:3001',
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ error: 'User record missing', code: 'USER_NOT_FOUND' }),
+          { status: 401, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    await assert.rejects(
+      () => wipedClient.sendMessage('tok-123', 2, 'Hello'),
+      (err: unknown) =>
+        err instanceof ApiError && err.status === 401 && err.code === 'USER_NOT_FOUND',
+    );
+  });
+
+  it('requestUserBackup preserves 502 BACKUP_UNREACHABLE', async () => {
+    const client = createApiClient({
+      baseUrl: 'http://localhost:3001',
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ error: 'Backup storage node unreachable', code: 'BACKUP_UNREACHABLE' }),
+          { status: 502, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    await assert.rejects(
+      () => client.requestUserBackup('tok-123'),
+      (err: unknown) =>
+        err instanceof ApiError && err.status === 502 && err.code === 'BACKUP_UNREACHABLE',
+    );
+  });
+
+  it('formatOffset, formatSkewChip, and computeTickedClock format sync and skew accurately', () => {
+    assert.equal(formatOffset(0), '0 ms (in sync)');
+    assert.equal(formatOffset(7_200_000), '+2h 00m 00s (skewed)');
+    assert.equal(formatOffset(-10_800_000), '-3h 00m 00s (skewed)');
+    assert.equal(formatOffset(450), '+450 ms (skewed)');
+
+    assert.equal(formatSkewChip(0), '');
+    assert.equal(formatSkewChip(7_200_000), '(+2h skew)');
+    assert.equal(formatSkewChip(-10_800_000), '(-3h skew)');
+    assert.equal(formatSkewChip(90_000), '(+2m skew)');
+    assert.equal(formatSkewChip(-5_000), '(-5s skew)');
+
+    const anchor = {
+      baseCloudMs: 1_000_000,
+      baseLocalMs: 8_200_000,
+      fetchedAtMs: 500_000,
+      clockSkewMs: 7_200_000,
+    };
+    const ticked = computeTickedClock(anchor, 505_000);
+    assert.equal(ticked.cloudNow.getTime(), 1_005_000);
+    assert.equal(ticked.localNow.getTime(), 8_205_000);
+  });
+});

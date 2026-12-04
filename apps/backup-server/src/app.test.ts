@@ -426,5 +426,26 @@ describe('backup-server integration', () => {
     const malformedBody = (await malformedInspect.json()) as { validJson: boolean; checksumValid: boolean };
     assert.equal(malformedBody.validJson, false);
     assert.equal(malformedBody.checksumValid, false);
+
+    // Valid JSON with invalid envelope shape reports validJson: true, validEnvelope: false
+    await writeFile(
+      path.join(backupDir, 'invalid_envelope_inspect.json'),
+      JSON.stringify({ version: 1, scope: 'full' }),
+      'utf8',
+    );
+    const invalidEnvelopeInspect = await backupApp.request('/backups/invalid_envelope_inspect.json', {
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(invalidEnvelopeInspect.status, 200);
+    const invalidEnvelopeBody = (await invalidEnvelopeInspect.json()) as {
+      validJson: boolean;
+      validEnvelope: boolean;
+      checksumValid: boolean;
+      error?: string;
+    };
+    assert.equal(invalidEnvelopeBody.validJson, true);
+    assert.equal(invalidEnvelopeBody.validEnvelope, false);
+    assert.equal(invalidEnvelopeBody.checksumValid, false);
+    assert.match(invalidEnvelopeBody.error ?? '', /Invalid backup envelope structure/);
   });
 });

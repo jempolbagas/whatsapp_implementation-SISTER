@@ -88,6 +88,61 @@ export function createBackupServer(opts: BackupServerOptions) {
     };
   }
 
+  async function readAndVerifySnapshot(filename: string) {
+    let raw: string;
+    try {
+      raw = await readFile(path.join(opts.backupDir, filename), 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return { status: 'not_found' as const };
+      }
+      throw err;
+    }
+
+    const bytes = Buffer.byteLength(raw, 'utf8');
+
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(raw);
+    } catch {
+      return { status: 'invalid_json' as const, bytes, error: 'Malformed backup JSON' as const };
+    }
+
+    const parsedEnvelope = backupEnvelopeSchema.safeParse(rawJson);
+    if (!parsedEnvelope.success) {
+      return {
+        status: 'invalid_envelope' as const,
+        bytes,
+        error: 'Invalid backup envelope structure' as const,
+        details: parsedEnvelope.error.flatten(),
+      };
+    }
+
+    const envelope = parsedEnvelope.data;
+    const expectedChecksum = computeBackupChecksum(envelope.cloudTimestamp, envelope.data);
+    const checksumValid = safeKeyEqual(expectedChecksum, envelope.checksumSha256);
+
+    return { status: 'ok' as const, bytes, envelope, checksumValid };
+  }
+
+  function invalidInspectResponse(filename: string, bytes: number, error: string, validJson: boolean) {
+    return {
+      filename,
+      bytes,
+      validJson,
+      validEnvelope: false,
+      checksumValid: false,
+      scope: null,
+      userId: null,
+      cloudTimestamp: null,
+      checksumSha256: null,
+      counts: null,
+      users: [],
+      messages: [],
+      error,
+    };
+  }
+
   const dashboardHtml = renderBackupDashboardHtml();
 
   app.get('/', (c) => {
@@ -252,61 +307,18 @@ export function createBackupServer(opts: BackupServerOptions) {
       return c.json({ error: 'Invalid filename: path traversal or unsafe name rejected' }, 400);
     }
 
-    let raw: string;
-    try {
-      raw = await readFile(path.join(opts.backupDir, filename), 'utf8');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-        return c.json({ error: 'Backup file not found' }, 404);
-      }
-      throw err;
+    const snapshot = await readAndVerifySnapshot(filename);
+    if (snapshot.status === 'not_found') {
+      return c.json({ error: 'Backup file not found' }, 404);
+    }
+    if (snapshot.status === 'invalid_json') {
+      return c.json(invalidInspectResponse(filename, snapshot.bytes, snapshot.error, false));
+    }
+    if (snapshot.status === 'invalid_envelope') {
+      return c.json(invalidInspectResponse(filename, snapshot.bytes, snapshot.error, true));
     }
 
-    const bytes = Buffer.byteLength(raw, 'utf8');
-
-    let rawJson: unknown;
-    try {
-      rawJson = JSON.parse(raw);
-    } catch {
-      return c.json({
-        filename,
-        bytes,
-        validJson: false,
-        validEnvelope: false,
-        checksumValid: false,
-        scope: null,
-        userId: null,
-        cloudTimestamp: null,
-        checksumSha256: null,
-        counts: null,
-        users: [],
-        messages: [],
-        error: 'Malformed backup JSON',
-      });
-    }
-
-    const parsedEnvelope = backupEnvelopeSchema.safeParse(rawJson);
-    if (!parsedEnvelope.success) {
-      return c.json({
-        filename,
-        bytes,
-        validJson: true,
-        validEnvelope: false,
-        checksumValid: false,
-        scope: null,
-        userId: null,
-        cloudTimestamp: null,
-        checksumSha256: null,
-        counts: null,
-        users: [],
-        messages: [],
-        error: 'Invalid backup envelope structure',
-      });
-    }
-
-    const envelope = parsedEnvelope.data;
-    const expectedChecksum = computeBackupChecksum(envelope.cloudTimestamp, envelope.data);
-    const checksumValid = safeKeyEqual(expectedChecksum, envelope.checksumSha256);
+    const { bytes, envelope, checksumValid } = snapshot;
 
     return c.json({
       filename,
@@ -342,38 +354,23 @@ export function createBackupServer(opts: BackupServerOptions) {
       return c.json({ error: 'Invalid filename: path traversal or unsafe name rejected' }, 400);
     }
 
-    let raw: string;
-    try {
-      raw = await readFile(path.join(opts.backupDir, filename), 'utf8');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-        return c.json({ error: 'Backup file not found' }, 404);
-      }
-      throw err;
+    const snapshot = await readAndVerifySnapshot(filename);
+    if (snapshot.status === 'not_found') {
+      return c.json({ error: 'Backup file not found' }, 404);
+    }
+    if (snapshot.status === 'invalid_json') {
+      return c.json({ error: snapshot.error }, 422);
+    }
+    if (snapshot.status === 'invalid_envelope') {
+      return c.json({ error: snapshot.error, details: snapshot.details }, 422);
     }
 
-    let rawJson: unknown;
-    try {
-      rawJson = JSON.parse(raw);
-    } catch {
-      return c.json({ error: 'Malformed backup JSON' }, 422);
-    }
-
-    const parsedEnvelope = backupEnvelopeSchema.safeParse(rawJson);
-    if (!parsedEnvelope.success) {
-      return c.json(
-        { error: 'Invalid backup envelope structure', details: parsedEnvelope.error.flatten() },
-        422,
-      );
-    }
-
-    const envelope = parsedEnvelope.data;
+    const { envelope, checksumValid } = snapshot;
     if (envelope.scope !== 'full') {
       return c.json({ error: 'Only full-scope snapshots can be used for /restore/full' }, 400);
     }
 
-    const expectedChecksum = computeBackupChecksum(envelope.cloudTimestamp, envelope.data);
-    if (!safeKeyEqual(expectedChecksum, envelope.checksumSha256)) {
+    if (!checksumValid) {
       return c.json({ error: 'Checksum mismatch: backup file is tampered or corrupted' }, 422);
     }
 

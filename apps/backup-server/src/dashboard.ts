@@ -1148,6 +1148,11 @@ export function renderBackupDashboardHtml(): string {
       let apiKey = '';
       let pollTimer = null;
       let isRefreshing = false;
+      let pendingRefresh = false;
+      let isRestoring = false;
+      let sessionEpoch = 0;
+      let inspectSeq = 0;
+      let lastBackupsSignature = null;
       let pendingRestoreFilename = null;
 
       // Light-dismiss fallback for browsers without <dialog closedby="any">
@@ -1240,10 +1245,43 @@ export function renderBackupDashboardHtml(): string {
         }
       }
 
+      function isValidHealthUnlock(res) {
+        return (res.status === 200 || res.status === 503) && Boolean(res.data && typeof res.data.backupDirWritable === 'boolean');
+      }
+
+      function syncRestoreButtons() {
+        for (const btn of snapshotsTbody.querySelectorAll('.btn-restore')) {
+          btn.disabled = isRestoring;
+        }
+      }
+
       function lockConsole(reason) {
+        sessionEpoch += 1;
+        inspectSeq += 1;
         stopPolling();
         apiKey = '';
+        isRefreshing = false;
+        pendingRefresh = false;
+        isRestoring = false;
+        lastBackupsSignature = null;
+        pendingRestoreFilename = null;
+        refreshBtn.disabled = false;
+        createFullBtn.disabled = false;
+        createFullBtn.textContent = 'Create full backup';
+        unlockSubmitBtn.disabled = false;
+        unlockSubmitBtn.textContent = 'Unlock console';
         sessionStorage.removeItem(STORAGE_KEY);
+        if (restoreDialog.open) {
+          restoreDialog.returnValue = '';
+          restoreDialog.close();
+        }
+        if (inspectDialog.open) {
+          inspectDialog.returnValue = '';
+          inspectDialog.close();
+        }
+        snapshotsTbody.textContent = '';
+        snapshotsTableRegion.hidden = true;
+        snapshotsEmpty.hidden = true;
         workspaceView.hidden = true;
         topbarControls.hidden = true;
         unlockView.hidden = false;
@@ -1260,7 +1298,12 @@ export function renderBackupDashboardHtml(): string {
       }
 
       function enterWorkspace(key, initialHealth) {
+        sessionEpoch += 1;
         apiKey = key;
+        createFullBtn.disabled = false;
+        createFullBtn.textContent = 'Create full backup';
+        unlockSubmitBtn.disabled = false;
+        unlockSubmitBtn.textContent = 'Unlock console';
         sessionStorage.setItem(STORAGE_KEY, key);
         unlockError.hidden = true;
         unlockView.hidden = true;
@@ -1308,6 +1351,12 @@ export function renderBackupDashboardHtml(): string {
 
         snapshotSummary.textContent = backups.length + (backups.length === 1 ? ' file' : ' files');
         snapshotMeta.textContent = fullCount + ' full, ' + userCount + ' user (' + formatBytes(totalBytes) + ')';
+
+        const signature = JSON.stringify(backups);
+        if (signature === lastBackupsSignature) {
+          return;
+        }
+        lastBackupsSignature = signature;
 
         snapshotsTbody.textContent = '';
         if (backups.length === 0) {
@@ -1382,12 +1431,14 @@ export function renderBackupDashboardHtml(): string {
             const restoreBtn = document.createElement('button');
             restoreBtn.type = 'button';
             restoreBtn.className = 'btn-restore';
+            restoreBtn.disabled = isRestoring;
             restoreBtn.textContent = 'Restore';
             const restoreSr = document.createElement('span');
             restoreSr.className = 'visually-hidden';
             restoreSr.textContent = ' ' + item.filename;
             restoreBtn.append(restoreSr);
             restoreBtn.addEventListener('click', () => {
+              if (isRestoring) return;
               pendingRestoreFilename = item.filename;
               restoreFilenameEl.textContent = item.filename;
               restoreDialog.returnValue = '';
@@ -1403,7 +1454,12 @@ export function renderBackupDashboardHtml(): string {
       }
 
       async function refreshAll() {
-        if (!apiKey || isRefreshing) return;
+        if (!apiKey) return;
+        if (isRefreshing) {
+          pendingRefresh = true;
+          return;
+        }
+        const epoch = sessionEpoch;
         isRefreshing = true;
         refreshBtn.disabled = true;
         try {
@@ -1411,6 +1467,7 @@ export function renderBackupDashboardHtml(): string {
             apiRequest('GET', '/health'),
             apiRequest('GET', '/backups'),
           ]);
+          if (epoch !== sessionEpoch) return;
 
           if (healthRes.status === 401 || healthRes.status === 403 || listRes.status === 401 || listRes.status === 403) {
             lockConsole('Backup API key was rejected by the server.');
@@ -1427,19 +1484,29 @@ export function renderBackupDashboardHtml(): string {
 
           lastSyncedText.textContent = 'Last checked: ' + new Date().toLocaleTimeString([], { hour12: false });
         } catch (err) {
+          if (epoch !== sessionEpoch) return;
           showBanner('error', 'Connection error', err instanceof Error ? err.message : 'Unable to reach Backup Storage Server.');
         } finally {
-          isRefreshing = false;
-          refreshBtn.disabled = false;
+          if (epoch === sessionEpoch) {
+            isRefreshing = false;
+            refreshBtn.disabled = false;
+            if (pendingRefresh && apiKey) {
+              pendingRefresh = false;
+              void refreshAll();
+            }
+          }
         }
       }
 
       async function handleCreateFullBackup() {
+        if (!apiKey) return;
+        const epoch = sessionEpoch;
         createFullBtn.disabled = true;
         const originalText = createFullBtn.textContent;
         createFullBtn.textContent = 'Creating backup...';
         try {
           const res = await apiRequest('POST', '/backup/full', {});
+          if (epoch !== sessionEpoch) return;
           if (res.status === 401 || res.status === 403) {
             lockConsole('Backup API key was rejected by the server.');
             return;
@@ -1456,17 +1523,25 @@ export function renderBackupDashboardHtml(): string {
           );
           await refreshAll();
         } catch (err) {
+          if (epoch !== sessionEpoch) return;
           showBanner('error', 'Full backup failed', err instanceof Error ? err.message : 'Network error');
         } finally {
-          createFullBtn.disabled = false;
-          createFullBtn.textContent = originalText;
+          if (epoch === sessionEpoch) {
+            createFullBtn.disabled = false;
+            createFullBtn.textContent = originalText;
+          }
         }
       }
 
       async function executeRestore(filename) {
+        if (isRestoring || !apiKey) return;
+        const epoch = sessionEpoch;
+        isRestoring = true;
+        syncRestoreButtons();
         showBanner('warning', 'Restoring snapshot...', 'Verifying SHA-256 checksum and running transactional restore for ' + filename);
         try {
           const res = await apiRequest('POST', '/restore/full', { filename });
+          if (epoch !== sessionEpoch) return;
           if (res.status === 401 || res.status === 403) {
             lockConsole('Backup API key was rejected by the server.');
             return;
@@ -1486,7 +1561,13 @@ export function renderBackupDashboardHtml(): string {
           showBanner('success', title, detail);
           await refreshAll();
         } catch (err) {
+          if (epoch !== sessionEpoch) return;
           showBanner('error', 'Restore failed', err instanceof Error ? err.message : 'Network error');
+        } finally {
+          if (epoch === sessionEpoch) {
+            isRestoring = false;
+            syncRestoreButtons();
+          }
         }
       }
 
@@ -1510,6 +1591,8 @@ export function renderBackupDashboardHtml(): string {
       }
 
       async function openInspector(filename) {
+        const epoch = sessionEpoch;
+        const seq = ++inspectSeq;
         inspectDialogTitle.textContent = 'Snapshot: ' + filename;
         inspectDialogBody.textContent = '';
         const loading = document.createElement('p');
@@ -1520,6 +1603,7 @@ export function renderBackupDashboardHtml(): string {
 
         try {
           const res = await apiRequest('GET', '/backups/' + encodeURIComponent(filename));
+          if (epoch !== sessionEpoch || seq !== inspectSeq) return;
           if (res.status === 401 || res.status === 403) {
             inspectDialog.close();
             lockConsole('Backup API key was rejected by the server.');
@@ -1537,8 +1621,21 @@ export function renderBackupDashboardHtml(): string {
           const grid = document.createElement('div');
           grid.className = 'meta-grid';
 
-          const checksumText = info.checksumValid ? 'SHA-256 Verified' : 'Checksum Mismatch';
-          const checksumClass = info.checksumValid ? 'scope-full' : 'scope-error';
+          let checksumText;
+          let checksumClass;
+          if (!info.validJson) {
+            checksumText = 'Malformed JSON';
+            checksumClass = 'scope-error';
+          } else if (!info.validEnvelope) {
+            checksumText = 'Invalid Envelope';
+            checksumClass = 'scope-error';
+          } else if (info.checksumValid) {
+            checksumText = 'SHA-256 Verified';
+            checksumClass = 'scope-full';
+          } else {
+            checksumText = 'Checksum Mismatch';
+            checksumClass = 'scope-error';
+          }
           addMetaItem(grid, 'Integrity check', checksumText, checksumClass);
           addMetaItem(grid, 'Scope', info.scope ? (info.scope === 'full' ? 'Full system' : 'User scoped (#' + info.userId + ')') : 'Invalid', info.scope === 'full' ? 'scope-full' : 'scope-user');
           addMetaItem(grid, 'Cloud timestamp', info.cloudTimestamp ? formatTimestamp(info.cloudTimestamp) : 'Unavailable');
@@ -1622,6 +1719,7 @@ export function renderBackupDashboardHtml(): string {
             inspectDialogBody.append(msgList);
           }
         } catch (err) {
+          if (epoch !== sessionEpoch || seq !== inspectSeq) return;
           inspectDialogBody.textContent = '';
           const errP = document.createElement('p');
           errP.textContent = err instanceof Error ? err.message : 'Failed to inspect snapshot.';
@@ -1646,23 +1744,33 @@ export function renderBackupDashboardHtml(): string {
           keyInput.focus();
           return;
         }
+        const epoch = sessionEpoch;
         unlockSubmitBtn.disabled = true;
         unlockSubmitBtn.textContent = 'Verifying key...';
         try {
           const res = await apiRequest('GET', '/health', undefined, candidate);
+          if (epoch !== sessionEpoch) return;
           if (res.status === 401 || res.status === 403) {
-            unlockErrorText.textContent = res.data.error || 'Invalid Backup API key.';
+            unlockErrorText.textContent = (res.data && res.data.error) || 'Invalid Backup API key.';
+            unlockError.hidden = false;
+            return;
+          }
+          if (!isValidHealthUnlock(res)) {
+            unlockErrorText.textContent = (res.data && res.data.error) || ('Unexpected health response (' + res.status + ').');
             unlockError.hidden = false;
             return;
           }
           // Both 200 (healthy) and 503 (Neon unreachable, valid key) unlock the console
           enterWorkspace(candidate, res.data);
         } catch (err) {
+          if (epoch !== sessionEpoch) return;
           unlockErrorText.textContent = err instanceof Error ? err.message : 'Could not reach server.';
           unlockError.hidden = false;
         } finally {
-          unlockSubmitBtn.disabled = false;
-          unlockSubmitBtn.textContent = 'Unlock console';
+          if (epoch === sessionEpoch) {
+            unlockSubmitBtn.disabled = false;
+            unlockSubmitBtn.textContent = 'Unlock console';
+          }
         }
       });
 
@@ -1701,21 +1809,29 @@ export function renderBackupDashboardHtml(): string {
       });
 
       inspectDialog.addEventListener('close', () => {
+        inspectSeq += 1;
         inspectDialog.returnValue = '';
       });
 
       // Restore session if already unlocked in this tab
       const savedKey = sessionStorage.getItem(STORAGE_KEY);
       if (savedKey) {
+        const epoch = sessionEpoch;
         void (async () => {
           try {
             const res = await apiRequest('GET', '/health', undefined, savedKey);
+            if (epoch !== sessionEpoch) return;
             if (res.status === 401 || res.status === 403) {
               lockConsole('Saved session key is no longer valid.');
               return;
             }
+            if (!isValidHealthUnlock(res)) {
+              lockConsole((res.data && res.data.error) || ('Unexpected health response (' + res.status + ').'));
+              return;
+            }
             enterWorkspace(savedKey, res.data);
           } catch {
+            if (epoch !== sessionEpoch) return;
             lockConsole('Unable to reconnect to Backup Storage Server.');
           }
         })();

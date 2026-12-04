@@ -24,6 +24,7 @@ import { Hono } from 'hono';
 import { constants } from 'node:fs';
 import { access, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { renderBackupDashboardHtml } from './dashboard.js';
 
 export interface BackupServerOptions {
   backupDir: string;
@@ -86,6 +87,19 @@ export function createBackupServer(opts: BackupServerOptions) {
       bytes: Buffer.byteLength(serialized, 'utf8'),
     };
   }
+
+  const dashboardHtml = renderBackupDashboardHtml();
+
+  app.get('/', (c) => {
+    c.header('Cache-Control', 'no-store');
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('X-Frame-Options', 'DENY');
+    c.header(
+      'Content-Security-Policy',
+      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'",
+    );
+    return c.html(dashboardHtml, 200);
+  });
 
   app.use('*', async (c, next) => {
     const provided = c.req.header('x-backup-key');
@@ -230,6 +244,91 @@ export function createBackupServer(opts: BackupServerOptions) {
     );
     files.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
     return c.json({ backups: files });
+  });
+
+  app.get('/backups/:filename', async (c) => {
+    const filename = c.req.param('filename');
+    if (!assertWindowsAndLinuxSafeFilename(filename)) {
+      return c.json({ error: 'Invalid filename: path traversal or unsafe name rejected' }, 400);
+    }
+
+    let raw: string;
+    try {
+      raw = await readFile(path.join(opts.backupDir, filename), 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return c.json({ error: 'Backup file not found' }, 404);
+      }
+      throw err;
+    }
+
+    const bytes = Buffer.byteLength(raw, 'utf8');
+
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(raw);
+    } catch {
+      return c.json({
+        filename,
+        bytes,
+        validJson: false,
+        validEnvelope: false,
+        checksumValid: false,
+        scope: null,
+        userId: null,
+        cloudTimestamp: null,
+        checksumSha256: null,
+        counts: null,
+        users: [],
+        messages: [],
+        error: 'Malformed backup JSON',
+      });
+    }
+
+    const parsedEnvelope = backupEnvelopeSchema.safeParse(rawJson);
+    if (!parsedEnvelope.success) {
+      return c.json({
+        filename,
+        bytes,
+        validJson: true,
+        validEnvelope: false,
+        checksumValid: false,
+        scope: null,
+        userId: null,
+        cloudTimestamp: null,
+        checksumSha256: null,
+        counts: null,
+        users: [],
+        messages: [],
+        error: 'Invalid backup envelope structure',
+      });
+    }
+
+    const envelope = parsedEnvelope.data;
+    const expectedChecksum = computeBackupChecksum(envelope.cloudTimestamp, envelope.data);
+    const checksumValid = safeKeyEqual(expectedChecksum, envelope.checksumSha256);
+
+    return c.json({
+      filename,
+      bytes,
+      validJson: true,
+      validEnvelope: true,
+      checksumValid,
+      scope: envelope.scope,
+      userId: envelope.userId,
+      cloudTimestamp: envelope.cloudTimestamp,
+      checksumSha256: envelope.checksumSha256,
+      counts: envelope.counts,
+      users: envelope.data.users.map((u) => ({
+        id: u.id,
+        username: u.username,
+        email: u.email,
+        hasPasswordHash: Boolean(u.passwordHash),
+        createdAt: u.createdAt,
+      })),
+      messages: envelope.data.messages,
+      ...(checksumValid ? {} : { error: 'Checksum mismatch: backup file is tampered or corrupted' }),
+    });
   });
 
   app.post('/restore/full', async (c) => {

@@ -19,4 +19,5 @@ const app = createBackupServer({ backupDir, db, backupApiKey });
 
 serve({ fetch: app.fetch, hostname: host, port }, (info) => {
   console.log(`Backup Storage Server listening on http://${info.address}:${info.port}`);
+  console.log(`Backup Storage Console UI: http://127.0.0.1:${info.port}`);
 });

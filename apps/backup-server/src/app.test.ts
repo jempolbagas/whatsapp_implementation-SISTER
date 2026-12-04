@@ -311,4 +311,141 @@ describe('backup-server integration', () => {
     const errorBody = (await errorRes.json()) as { error: string };
     assert.equal(errorBody.error, 'Internal server error');
   });
+
+  it('serves Backup Storage Console HTML on GET / with security headers and without leaking BACKUP_API_KEY', async () => {
+    const res = await backupApp.request('/');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') ?? '', /text\/html/);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-frame-options'), 'DENY');
+    assert.match(res.headers.get('content-security-policy') ?? '', /connect-src 'self'/);
+
+    const html = await res.text();
+    assert.match(html, /Unlock backup storage console/);
+    assert.equal(html.includes(BACKUP_KEY), false);
+
+    // Non-GET requests to / still enforce x-backup-key
+    const postRoot = await backupApp.request('/', { method: 'POST' });
+    assert.equal(postRoot.status, 401);
+  });
+
+  it('inspects user, full, tampered, malformed, and invalid snapshots via GET /backups/:filename', async () => {
+    const noKey = await backupApp.request('/backups/any.json');
+    assert.equal(noKey.status, 401);
+
+    const wrongKey = await backupApp.request('/backups/any.json', {
+      headers: { 'x-backup-key': 'wrong-key' },
+    });
+    assert.equal(wrongKey.status, 403);
+
+    const traversal = await backupApp.request('/backups/..%2Fevil.json', {
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(traversal.status, 400);
+
+    const missing = await backupApp.request('/backups/missing_snapshot.json', {
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(missing.status, 404);
+
+    // Inspect user snapshot (hasPasswordHash: false, raw passwordHash never returned)
+    const userCreate = await backupApp.request('/backup/user', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+      body: JSON.stringify({ userId: 1 }),
+    });
+    assert.equal(userCreate.status, 201);
+    const { filename: userFilename } = (await userCreate.json()) as { filename: string };
+
+    const userInspect = await backupApp.request(`/backups/${encodeURIComponent(userFilename)}`, {
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(userInspect.status, 200);
+    const userBody = (await userInspect.json()) as {
+      checksumValid: boolean;
+      scope: string;
+      users: Array<{ username: string; hasPasswordHash: boolean }>;
+    };
+    assert.equal(userBody.checksumValid, true);
+    assert.equal(userBody.scope, 'user');
+    assert.equal(userBody.users.length, 1);
+    assert.equal(userBody.users[0].hasPasswordHash, false);
+    assert.equal('passwordHash' in userBody.users[0], false);
+
+    // Inspect full snapshot (hasPasswordHash: true, raw passwordHash redacted)
+    const fullCreate = await backupApp.request('/backup/full', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+      body: JSON.stringify({}),
+    });
+    assert.equal(fullCreate.status, 201);
+    const { filename: fullFilename } = (await fullCreate.json()) as { filename: string };
+
+    const fullInspect = await backupApp.request(`/backups/${encodeURIComponent(fullFilename)}`, {
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(fullInspect.status, 200);
+    const fullBody = (await fullInspect.json()) as {
+      checksumValid: boolean;
+      scope: string;
+      users: Array<{ hasPasswordHash: boolean }>;
+    };
+    assert.equal(fullBody.checksumValid, true);
+    assert.equal(fullBody.scope, 'full');
+    assert.equal(fullBody.users.length, 6);
+    assert.equal(fullBody.users.every((u) => u.hasPasswordHash === true), true);
+    assert.equal(fullBody.users.every((u) => !('passwordHash' in u)), true);
+
+    // Tampered file reports checksumValid: false
+    const rawFull = await readFile(path.join(backupDir, fullFilename), 'utf8');
+    const tampered = JSON.parse(rawFull) as BackupEnvelope;
+    tampered.data.users[0].username = 'tampered';
+    await writeFile(path.join(backupDir, 'tampered_inspect.json'), JSON.stringify(tampered), 'utf8');
+
+    const tamperedInspect = await backupApp.request('/backups/tampered_inspect.json', {
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(tamperedInspect.status, 200);
+    const tamperedBody = (await tamperedInspect.json()) as {
+      validJson: boolean;
+      validEnvelope: boolean;
+      checksumValid: boolean;
+      error?: string;
+    };
+    assert.equal(tamperedBody.validJson, true);
+    assert.equal(tamperedBody.validEnvelope, true);
+    assert.equal(tamperedBody.checksumValid, false);
+    assert.match(tamperedBody.error ?? '', /Checksum mismatch/);
+
+    // Malformed JSON file reports validJson: false
+    await writeFile(path.join(backupDir, 'malformed_inspect.json'), '{not-json', 'utf8');
+    const malformedInspect = await backupApp.request('/backups/malformed_inspect.json', {
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(malformedInspect.status, 200);
+    const malformedBody = (await malformedInspect.json()) as { validJson: boolean; checksumValid: boolean };
+    assert.equal(malformedBody.validJson, false);
+    assert.equal(malformedBody.checksumValid, false);
+
+    // Valid JSON with invalid envelope shape reports validJson: true, validEnvelope: false
+    await writeFile(
+      path.join(backupDir, 'invalid_envelope_inspect.json'),
+      JSON.stringify({ version: 1, scope: 'full' }),
+      'utf8',
+    );
+    const invalidEnvelopeInspect = await backupApp.request('/backups/invalid_envelope_inspect.json', {
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(invalidEnvelopeInspect.status, 200);
+    const invalidEnvelopeBody = (await invalidEnvelopeInspect.json()) as {
+      validJson: boolean;
+      validEnvelope: boolean;
+      checksumValid: boolean;
+      error?: string;
+    };
+    assert.equal(invalidEnvelopeBody.validJson, true);
+    assert.equal(invalidEnvelopeBody.validEnvelope, false);
+    assert.equal(invalidEnvelopeBody.checksumValid, false);
+    assert.match(invalidEnvelopeBody.error ?? '', /Invalid backup envelope structure/);
+  });
 });

@@ -63,6 +63,7 @@ Run in order before the presentation starts:
    ```bash
    npm run dev:backup
    ```
+   - Open `http://127.0.0.1:4000` in a browser on the Backup PC and unlock with `BACKUP_API_KEY` to use the **Backup Storage Console** UI (optional — all operations also work via `npm run backup:*` CLI commands).
 4. **One Windows user laptop — verify Neon TLS, pooled concurrency, & hotspot LAN reachability to Backup PC:**
    ```bash
    npm run smoke
@@ -159,12 +160,14 @@ curl -s -i -X POST http://localhost:3001/backups/request \
 ```
 
 ### Scene 4: Dual-Mode Backup on Backup Storage PC
-1. **User-Scoped Backup (UI):** On Laptop 1 (`bagas`), click **Backup My Data**. Show the confirmation banner (`filename`, `checksumSha256`, `counts`, `cloudTimestamp`).
-2. **Full-System Backup (Backup PC):**
-   ```bash
-   npm run backup:full
-   npm run backup:list
-   ```
+1. **User-Scoped Backup (UI):** On Laptop 1 (`bagas`), click **Backup My Data**. Show the confirmation banner (`filename`, `checksumSha256`, `counts`, `cloudTimestamp`). On the Backup PC console (`http://127.0.0.1:4000`), the new `backup_user_u1_*.json` row appears automatically within 3 seconds.
+2. **Full-System Backup (Backup PC — Web Console or CLI):**
+   - **Web Console:** Click **Create full backup** on `http://127.0.0.1:4000` (and click **Inspect** on both snapshots to show SHA-256 verification and `passwordHash: omitted` vs `present`).
+   - **CLI alternative:**
+     ```bash
+     npm run backup:full
+     npm run backup:list
+     ```
 3. **Inspect local disk & Cloud DB audit trail:**
    - On Backup PC, inspect `BACKUP_DIR` (`dir backups` on Windows / `ls -lh backups` on Linux) — verify `backup_user_u1_*.json` contains only `bagas`'s record (without `passwordHash`) and messages, and `backup_full_system_*.json` contains all users + messages.
    - On Cloud DB Manager (Neon Console SQL Editor), inspect `backup_logs`:
@@ -180,11 +183,13 @@ curl -s -i -X POST http://localhost:3001/backups/request \
    npm run db:wipe
    ```
 2. **Observe UI Failure State:** On `bagas`'s browser, 2s polling (`GET /messages`) clears the active thread to empty (`200 []`). Attempting to **send a message** (`POST /messages`) fails with `401` (`USER_NOT_FOUND`) and displays the wiped-database alert with **Return to sign in**; reloading the page (`GET /auth/me`) redirects to sign-in, and logging in returns `401` because `users` is empty.
-3. **Idempotent Restore (Backup Storage PC — run twice with the `<full-filename>` from `npm run backup:list`):**
-   ```bash
-   npm run backup:restore -- <full-filename>
-   npm run backup:restore -- <full-filename>
-   ```
+3. **Idempotent Restore (Backup Storage PC — Web Console or CLI, run twice on the full snapshot):**
+   - **Web Console:** Click **Restore** next to the `backup_full_system_*.json` row and confirm twice. The first run displays positive `restoredUsers` / `restoredMessages`; the second displays **"Idempotent restore verified (0 duplicate rows inserted)"**.
+   - **CLI alternative** (with `<full-filename>` from `npm run backup:list`):
+     ```bash
+     npm run backup:restore -- <full-filename>
+     npm run backup:restore -- <full-filename>
+     ```
    - 1st run outputs positive `restoredUsers` and `restoredMessages` counts.
    - 2nd run outputs `restoredUsers: 0`, `restoredMessages: 0` (proving zero duplicate inserts).
 4. **Verify Post-Restore Recovery:**

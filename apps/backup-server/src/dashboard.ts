@@ -676,6 +676,15 @@ export function renderBackupDashboardHtml(): string {
       flex-wrap: wrap;
     }
 
+    .row-note {
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+    }
+
+    .inspect-more {
+      margin-block-start: 10px;
+    }
+
     .empty-state {
       padding: 40px 24px;
       text-align: center;
@@ -1067,24 +1076,25 @@ export function renderBackupDashboardHtml(): string {
   </main>
 
   <!-- Restore Confirmation Modal -->
-  <dialog id="restore-dialog" aria-labelledby="restore-dialog-title">
+  <dialog id="restore-dialog" closedby="any" aria-labelledby="restore-dialog-title">
     <div class="dialog-head">
       <h1 id="restore-dialog-title">Confirm full database restore</h1>
     </div>
     <div class="dialog-body">
       <p>
-        This verifies the snapshot's SHA-256 checksum and restores all users and messages into Neon inside one PostgreSQL transaction using ON CONFLICT DO NOTHING plus sequence resets (setval).
+        Verifies SHA-256 integrity and restores missing users and messages into Neon without duplicating existing rows.
       </p>
       <p>
         Target file: <strong id="restore-filename" class="tabular"></strong>
       </p>
+      <div id="restore-summary" class="meta-grid"></div>
       <p>
-        Running restore twice on the same file is safe and proves idempotency (0 duplicates inserted on the second run).
+        Running restore twice on the same file is safe and verifies idempotency.
       </p>
     </div>
     <form method="dialog" class="dialog-foot">
       <button type="submit" value="cancel" class="btn-secondary" autofocus>Cancel</button>
-      <button type="submit" value="confirm" class="btn-primary">Restore snapshot</button>
+      <button id="restore-confirm-btn" type="submit" value="confirm" class="btn-primary" disabled>Restore snapshot</button>
     </form>
   </dialog>
 
@@ -1093,13 +1103,10 @@ export function renderBackupDashboardHtml(): string {
     <div class="dialog-head">
       <h1 id="inspect-dialog-title">Snapshot inspection</h1>
       <form method="dialog">
-        <button type="submit" value="close" class="btn-secondary">Close</button>
+        <button type="submit" value="close" class="btn-secondary" autofocus>Close</button>
       </form>
     </div>
     <div id="inspect-dialog-body" class="dialog-body"></div>
-    <form method="dialog" class="dialog-foot">
-      <button type="submit" value="close" class="btn-secondary" autofocus>Close</button>
-    </form>
   </dialog>
 
   <script>
@@ -1141,6 +1148,8 @@ export function renderBackupDashboardHtml(): string {
 
       const restoreDialog = document.getElementById('restore-dialog');
       const restoreFilenameEl = document.getElementById('restore-filename');
+      const restoreSummaryEl = document.getElementById('restore-summary');
+      const restoreConfirmBtn = document.getElementById('restore-confirm-btn');
       const inspectDialog = document.getElementById('inspect-dialog');
       const inspectDialogTitle = document.getElementById('inspect-dialog-title');
       const inspectDialogBody = document.getElementById('inspect-dialog-body');
@@ -1152,6 +1161,7 @@ export function renderBackupDashboardHtml(): string {
       let isRestoring = false;
       let sessionEpoch = 0;
       let inspectSeq = 0;
+      let restoreInspectSeq = 0;
       let lastBackupsSignature = null;
       let pendingRestoreFilename = null;
 
@@ -1258,6 +1268,7 @@ export function renderBackupDashboardHtml(): string {
       function lockConsole(reason) {
         sessionEpoch += 1;
         inspectSeq += 1;
+        restoreInspectSeq += 1;
         stopPolling();
         apiKey = '';
         isRefreshing = false;
@@ -1266,6 +1277,7 @@ export function renderBackupDashboardHtml(): string {
         lastBackupsSignature = null;
         pendingRestoreFilename = null;
         refreshBtn.disabled = false;
+        refreshBtn.textContent = 'Refresh';
         createFullBtn.disabled = false;
         createFullBtn.textContent = 'Create full backup';
         unlockSubmitBtn.disabled = false;
@@ -1439,12 +1451,14 @@ export function renderBackupDashboardHtml(): string {
             restoreBtn.append(restoreSr);
             restoreBtn.addEventListener('click', () => {
               if (isRestoring) return;
-              pendingRestoreFilename = item.filename;
-              restoreFilenameEl.textContent = item.filename;
-              restoreDialog.returnValue = '';
-              restoreDialog.showModal();
+              void openRestoreDialog(item.filename);
             });
             actionsWrap.append(restoreBtn);
+          } else if (scope === 'user') {
+            const note = document.createElement('span');
+            note.className = 'row-note';
+            note.textContent = 'User export';
+            actionsWrap.append(note);
           }
 
           tdActions.append(actionsWrap);
@@ -1462,6 +1476,7 @@ export function renderBackupDashboardHtml(): string {
         const epoch = sessionEpoch;
         isRefreshing = true;
         refreshBtn.disabled = true;
+        refreshBtn.textContent = 'Refreshing...';
         try {
           const [healthRes, listRes] = await Promise.all([
             apiRequest('GET', '/health'),
@@ -1474,22 +1489,35 @@ export function renderBackupDashboardHtml(): string {
             return;
           }
 
+          let syncError = null;
           if (healthRes.data && typeof healthRes.data.backupDirWritable === 'boolean') {
             renderHealth(healthRes.data);
+          } else {
+            syncError = 'Unexpected health response (' + healthRes.status + ').';
           }
 
           if (listRes.ok && Array.isArray(listRes.data.backups)) {
             renderSnapshots(listRes.data.backups);
+          } else {
+            syncError = (listRes.data && listRes.data.error) || ('Failed to load snapshots (' + listRes.status + ').');
           }
 
-          lastSyncedText.textContent = 'Last checked: ' + new Date().toLocaleTimeString([], { hour12: false });
+          const checkedAt = new Date().toLocaleTimeString([], { hour12: false });
+          if (syncError) {
+            lastSyncedText.textContent = 'Sync failed at ' + checkedAt;
+            showBanner('error', 'Sync incomplete', syncError);
+          } else {
+            lastSyncedText.textContent = 'Last checked: ' + checkedAt;
+          }
         } catch (err) {
           if (epoch !== sessionEpoch) return;
+          lastSyncedText.textContent = 'Sync failed at ' + new Date().toLocaleTimeString([], { hour12: false });
           showBanner('error', 'Connection error', err instanceof Error ? err.message : 'Unable to reach Backup Storage Server.');
         } finally {
           if (epoch === sessionEpoch) {
             isRefreshing = false;
             refreshBtn.disabled = false;
+            refreshBtn.textContent = 'Refresh';
             if (pendingRefresh && apiKey) {
               pendingRefresh = false;
               void refreshAll();
@@ -1590,6 +1618,93 @@ export function renderBackupDashboardHtml(): string {
         grid.append(box);
       }
 
+      function formatIntegrityStatus(info) {
+        if (!info.validJson) {
+          return { text: 'Malformed JSON', statusClass: 'scope-error' };
+        }
+        if (!info.validEnvelope) {
+          return { text: 'Invalid Envelope', statusClass: 'scope-error' };
+        }
+        if (info.checksumValid) {
+          return { text: 'SHA-256 Verified', statusClass: 'scope-full' };
+        }
+        return { text: 'Checksum Mismatch', statusClass: 'scope-error' };
+      }
+
+      async function openRestoreDialog(filename) {
+        const epoch = sessionEpoch;
+        const seq = ++restoreInspectSeq;
+        pendingRestoreFilename = filename;
+        restoreFilenameEl.textContent = filename;
+        restoreConfirmBtn.disabled = true;
+        restoreConfirmBtn.textContent = 'Checking...';
+        restoreSummaryEl.textContent = '';
+        const checking = document.createElement('p');
+        checking.className = 'meta-item-val';
+        checking.textContent = 'Checking snapshot integrity and record counts...';
+        restoreSummaryEl.append(checking);
+        restoreDialog.returnValue = '';
+        restoreDialog.showModal();
+
+        try {
+          const res = await apiRequest('GET', '/backups/' + encodeURIComponent(filename));
+          if (epoch !== sessionEpoch || seq !== restoreInspectSeq) return;
+          if (res.status === 401 || res.status === 403) {
+            restoreDialog.close();
+            lockConsole('Backup API key was rejected by the server.');
+            return;
+          }
+          restoreSummaryEl.textContent = '';
+          if (!res.ok) {
+            addMetaItem(restoreSummaryEl, 'Status', (res.data && res.data.error) || ('Error (' + res.status + ')'), 'scope-error');
+            restoreConfirmBtn.textContent = 'Unavailable';
+            return;
+          }
+
+          const info = res.data;
+          const integrity = formatIntegrityStatus(info);
+          addMetaItem(restoreSummaryEl, 'Integrity check', integrity.text, integrity.statusClass);
+          addMetaItem(restoreSummaryEl, 'Cloud timestamp', info.cloudTimestamp ? formatTimestamp(info.cloudTimestamp) : 'Unavailable');
+          addMetaItem(
+            restoreSummaryEl,
+            'Records',
+            info.counts ? (info.counts.users + ' users, ' + info.counts.messages + ' messages') : 'Unavailable'
+          );
+
+          const canRestore = Boolean(info.validJson && info.validEnvelope && info.checksumValid && info.scope === 'full');
+          restoreConfirmBtn.disabled = !canRestore;
+          restoreConfirmBtn.textContent = canRestore ? 'Restore snapshot' : 'Snapshot invalid';
+        } catch (err) {
+          if (epoch !== sessionEpoch || seq !== restoreInspectSeq) return;
+          restoreSummaryEl.textContent = '';
+          addMetaItem(
+            restoreSummaryEl,
+            'Status',
+            err instanceof Error ? err.message : 'Failed to inspect snapshot.',
+            'scope-error'
+          );
+          restoreConfirmBtn.disabled = true;
+          restoreConfirmBtn.textContent = 'Unavailable';
+        }
+      }
+
+      function appendMessageItems(msgList, items) {
+        for (const m of items) {
+          const li = document.createElement('li');
+          const meta = document.createElement('span');
+          meta.className = 'tabular';
+          meta.textContent = 'Msg #' + m.id + ' (User #' + m.senderId + ' -> User #' + m.recipientId + ')';
+          const ts = document.createElement('span');
+          ts.className = 'tabular';
+          ts.textContent = formatTimestamp(m.createdAt);
+          const body = document.createElement('div');
+          body.className = 'msg-body';
+          body.textContent = m.body;
+          li.append(meta, ts, body);
+          msgList.append(li);
+        }
+      }
+
       async function openInspector(filename) {
         const epoch = sessionEpoch;
         const seq = ++inspectSeq;
@@ -1621,22 +1736,8 @@ export function renderBackupDashboardHtml(): string {
           const grid = document.createElement('div');
           grid.className = 'meta-grid';
 
-          let checksumText;
-          let checksumClass;
-          if (!info.validJson) {
-            checksumText = 'Malformed JSON';
-            checksumClass = 'scope-error';
-          } else if (!info.validEnvelope) {
-            checksumText = 'Invalid Envelope';
-            checksumClass = 'scope-error';
-          } else if (info.checksumValid) {
-            checksumText = 'SHA-256 Verified';
-            checksumClass = 'scope-full';
-          } else {
-            checksumText = 'Checksum Mismatch';
-            checksumClass = 'scope-error';
-          }
-          addMetaItem(grid, 'Integrity check', checksumText, checksumClass);
+          const integrity = formatIntegrityStatus(info);
+          addMetaItem(grid, 'Integrity check', integrity.text, integrity.statusClass);
           addMetaItem(grid, 'Scope', info.scope ? (info.scope === 'full' ? 'Full system' : 'User scoped (#' + info.userId + ')') : 'Invalid', info.scope === 'full' ? 'scope-full' : 'scope-user');
           addMetaItem(grid, 'Cloud timestamp', info.cloudTimestamp ? formatTimestamp(info.cloudTimestamp) : 'Unavailable');
           addMetaItem(grid, 'File size', formatBytes(info.bytes));
@@ -1683,7 +1784,7 @@ export function renderBackupDashboardHtml(): string {
               left.textContent = '#' + u.id + ' ' + u.username + ' (' + u.email + ')';
               const hashPill = document.createElement('span');
               hashPill.className = 'scope-status ' + (u.hasPasswordHash ? 'scope-full' : 'scope-user');
-              hashPill.textContent = u.hasPasswordHash ? 'passwordHash: present' : 'passwordHash: omitted';
+              hashPill.textContent = u.hasPasswordHash ? 'Login credentials: included' : 'Omitted (user export)';
               li.append(left, hashPill);
               userList.append(li);
             }
@@ -1700,23 +1801,27 @@ export function renderBackupDashboardHtml(): string {
             emptyMsgs.textContent = 'No messages in this snapshot.';
             inspectDialogBody.append(emptyMsgs);
           } else {
+            const MAX_PREVIEW = 50;
             const msgList = document.createElement('ul');
             msgList.className = 'inspect-list';
-            for (const m of info.messages) {
-              const li = document.createElement('li');
-              const meta = document.createElement('span');
-              meta.className = 'tabular';
-              meta.textContent = 'Msg #' + m.id + ' (User #' + m.senderId + ' -> User #' + m.recipientId + ')';
-              const ts = document.createElement('span');
-              ts.className = 'tabular';
-              ts.textContent = formatTimestamp(m.createdAt);
-              const body = document.createElement('div');
-              body.className = 'msg-body';
-              body.textContent = m.body;
-              li.append(meta, ts, body);
-              msgList.append(li);
-            }
+            const initialMessages = info.messages.length > MAX_PREVIEW
+              ? info.messages.slice(-MAX_PREVIEW)
+              : info.messages;
+            appendMessageItems(msgList, initialMessages);
             inspectDialogBody.append(msgList);
+
+            if (info.messages.length > MAX_PREVIEW) {
+              const showAllBtn = document.createElement('button');
+              showAllBtn.type = 'button';
+              showAllBtn.className = 'btn-secondary inspect-more';
+              showAllBtn.textContent = 'Show all ' + info.messages.length + ' messages';
+              showAllBtn.addEventListener('click', () => {
+                msgList.textContent = '';
+                appendMessageItems(msgList, info.messages);
+                showAllBtn.remove();
+              });
+              inspectDialogBody.append(showAllBtn);
+            }
           }
         } catch (err) {
           if (epoch !== sessionEpoch || seq !== inspectSeq) return;
@@ -1799,11 +1904,12 @@ export function renderBackupDashboardHtml(): string {
       });
 
       restoreDialog.addEventListener('close', () => {
+        restoreInspectSeq += 1;
         const choice = restoreDialog.returnValue;
         const filename = pendingRestoreFilename;
         restoreDialog.returnValue = '';
         pendingRestoreFilename = null;
-        if (choice === 'confirm' && filename) {
+        if (choice === 'confirm' && filename && !restoreConfirmBtn.disabled) {
           void executeRestore(filename);
         }
       });

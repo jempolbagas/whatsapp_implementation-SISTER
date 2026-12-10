@@ -55,6 +55,7 @@ export function ChatPage({
   const [backupLoading, setBackupLoading] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -324,6 +325,7 @@ export function ChatPage({
 
     const peerId = selectedPeerId;
     setSending(true);
+    setSendError(null);
     try {
       const res = await api.sendMessage(session.token, peerId, body);
       setThreads((prev) => {
@@ -346,7 +348,15 @@ export function ChatPage({
         }
       });
     } catch (err) {
-      handleApiFailure(err, 'Failed to send message');
+      if (err instanceof ApiError && err.status === 401) {
+        handleUnauthorized(err);
+      } else if (err instanceof ApiError && err.status === 503) {
+        setSendError('Cloud database unavailable (HTTP 503). Wait a moment and try sending again.');
+      } else if (err instanceof ApiError) {
+        setSendError(err.message);
+      } else {
+        setSendError('Failed to send message. Check your connection and try again.');
+      }
     } finally {
       setSending(false);
     }
@@ -454,6 +464,7 @@ export function ChatPage({
                       isNearBottomRef.current = true;
                       setSelectedPeerId(peer.id);
                       setLastAnimatedMsgId(null);
+                      setSendError(null);
                       closeMobileDrawer(false);
                     }}
                   >
@@ -541,6 +552,8 @@ export function ChatPage({
               id="backupBtn"
               type="button"
               className="btn btn-secondary"
+              title="Save a personal backup snapshot to the Backup PC"
+              aria-label="Backup My Data"
               disabled={backupLoading || wiped}
               onClick={handleBackup}
             >
@@ -550,6 +563,22 @@ export function ChatPage({
                 aria-hidden="true"
                 hidden={!backupLoading}
               />
+              {!backupLoading ? (
+                <svg
+                  className="icon-sm"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+              ) : null}
               <span id="backupBtnText">
                 {backupLoading ? (
                   <>
@@ -699,6 +728,25 @@ export function ChatPage({
                 )}
               </div>
 
+              {sendError ? (
+                <div className="composer-error">
+                  <div className="alert alert-danger" role="alert">
+                    <div className="banner-body">
+                      <div className="banner-heading">Message not sent</div>
+                      <div className="banner-detail">{sendError}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="banner-close"
+                      aria-label="Dismiss send error"
+                      onClick={() => setSendError(null)}
+                    >
+                      &times;
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
               <form id="composerForm" className="composer" onSubmit={handleSend}>
                 <div className="composer-field">
                   <label htmlFor="messageInput" className="visually-hidden">
@@ -716,6 +764,7 @@ export function ChatPage({
                     value={draft}
                     onChange={(e) => {
                       setDraft(e.target.value);
+                      if (sendError) setSendError(null);
                       syncTextareaFallback();
                     }}
                     onKeyDown={handleComposerKeyDown}

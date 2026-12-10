@@ -322,6 +322,8 @@ describe('backup-server integration', () => {
 
     const html = await res.text();
     assert.match(html, /Unlock backup storage console/);
+    assert.match(html, /id="restore-summary"/);
+    assert.equal(html.includes('ON CONFLICT DO NOTHING'), false);
     assert.equal(html.includes(BACKUP_KEY), false);
 
     // Non-GET requests to / still enforce x-backup-key

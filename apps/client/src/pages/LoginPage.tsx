@@ -139,6 +139,15 @@ export function LoginPage({
               <span className="health-key">Cloud database</span>
               <span id="loginDbStatus" className={dbClass}>
                 {dbLabel}
+                {dbState === 'unreachable' || dbState === 'offline' ? (
+                  <button
+                    type="button"
+                    className="health-retry-btn"
+                    onClick={() => void onRefreshHealth()}
+                  >
+                    Retry
+                  </button>
+                ) : null}
               </span>
             </div>
             <div className="health-row">
@@ -213,7 +222,7 @@ export function LoginPage({
               disabled={submitting}
             >
               <span id="loginSpinner" className="spinner" aria-hidden="true" hidden={!submitting} />
-              <span id="loginSubmitText">{submitting ? loadingText : 'Log in'}</span>
+              <span id="loginSubmitText">{submitting ? loadingText : 'Sign in'}</span>
             </button>
           </form>
 

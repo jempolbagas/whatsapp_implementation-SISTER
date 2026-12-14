@@ -63,7 +63,7 @@ Run in order before the presentation starts:
    ```bash
    npm run dev:backup
    ```
-   - Open `http://127.0.0.1:4000` in a browser on the Backup PC and unlock with `BACKUP_API_KEY` to use the **Backup Storage Console** UI (optional — all operations also work via `npm run backup:*` CLI commands).
+   - Open `http://127.0.0.1:4000` in a browser on the Backup PC and unlock with `BACKUP_API_KEY` to use the **Backup Storage Console** UI to approve/reject user backup requests, inspect snapshots, and run restores (all operations also work via `npm run backup:*` CLI commands).
 4. **One Windows user laptop — verify Neon TLS, pooled concurrency, & hotspot LAN reachability to Backup PC:**
    ```bash
    npm run smoke
@@ -127,6 +127,9 @@ curl.exe -s -i -H "Authorization: Bearer $env:TOKEN" "http://localhost:3001/conv
 
 # 3d. HTTP 403: Cross-user backup request (targetUserId: 1)
 '{"targetUserId":1}' | curl.exe -s -i -X POST "http://localhost:3001/backups/request" -H "Authorization: Bearer $env:TOKEN" -H "Content-Type: application/json" -d "@-"
+
+# 3e. HTTP 403: Cross-user backup request status read (?asUserId=1)
+curl.exe -s -i -H "Authorization: Bearer $env:TOKEN" "http://localhost:3001/backups/requests/latest?asUserId=1"
 ```
 
 **Linux / macOS Bash:**
@@ -157,12 +160,26 @@ curl -s -i -X POST http://localhost:3001/backups/request \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"targetUserId":1}'
+
+# 3e. HTTP 403: Cross-user backup request status read (?asUserId=1)
+curl -s -i -H "Authorization: Bearer $TOKEN" "http://localhost:3001/backups/requests/latest?asUserId=1"
 ```
 
-### Scene 4: Dual-Mode Backup on Backup Storage PC
-1. **User-Scoped Backup (UI):** On Laptop 1 (`bagas`), click **Backup My Data**. Show the confirmation banner (`filename`, `checksumSha256`, `counts`, `cloudTimestamp`). On the Backup PC console (`http://127.0.0.1:4000`), the new `backup_user_u1_*.json` row appears automatically within 3 seconds.
-2. **Full-System Backup (Backup PC — Web Console or CLI):**
-   - **Web Console:** Click **Create full backup** on `http://127.0.0.1:4000` (and click **Inspect** on both snapshots to show SHA-256 verification and `passwordHash: omitted` vs `present`).
+### Scene 4: Dual-Mode Backup & Manager Approval on Backup Storage PC
+1. **User-Scoped Backup with Manager Approval (Laptop 1 + Backup PC):**
+   - **Submit Request (Laptop 1 — `bagas`):** Click **Backup My Data**. The button switches to **Waiting for approval...** (disabled to prevent duplicate pending requests), and an amber waiting banner appears while the client polls `GET /backups/requests/latest` every `2,000 ms` (reloading the browser tab preserves the waiting state).
+   - **Approve (Backup PC — Web Console or CLI):**
+     - **Web Console (`http://127.0.0.1:4000`):** Within 3 seconds, the request appears under **User backup requests** with a live pending badge (`(1)` in the browser tab title). Click **Approve** — `backup_user_u1_*.json` is written to local disk, appears in **Snapshots on local disk**, and the request moves to **Recent decisions**. Within 2 seconds, `bagas`'s browser automatically updates to the green confirmation banner (`filename`, message count, `checksumSha256`) and re-enables **Backup My Data**.
+     - *(Optional rejection demo)* Click **Backup My Data** again, then click **Reject** on the Backup PC, enter an optional reason (e.g. `Disk maintenance`), and submit — zero snapshot file is written, and `bagas`'s browser displays the rejection reason and re-enables **Backup My Data**.
+     - **CLI alternative:**
+       ```bash
+       npm run backup:requests
+       npm run backup:approve -- <request-id>
+       # Optional rejection with reason:
+       npm run backup:reject -- <request-id> Disk maintenance
+       ```
+2. **Full-System Backup (Backup PC — Immediate, Web Console or CLI):**
+   - **Web Console:** Click **Create full backup** on `http://127.0.0.1:4000` (manager full backups run immediately without approval; click **Inspect** on both snapshots to show SHA-256 verification and `Omitted (user export)` vs `Login credentials: included`).
    - **CLI alternative:**
      ```bash
      npm run backup:full
@@ -170,8 +187,12 @@ curl -s -i -X POST http://localhost:3001/backups/request \
      ```
 3. **Inspect local disk & Cloud DB audit trail:**
    - On Backup PC, inspect `BACKUP_DIR` (`dir backups` on Windows / `ls -lh backups` on Linux) — verify `backup_user_u1_*.json` contains only `bagas`'s record (without `passwordHash`) and messages, and `backup_full_system_*.json` contains all users + messages.
-   - On Cloud DB Manager (Neon Console SQL Editor), inspect `backup_logs`:
+   - On Cloud DB Manager (Neon Console SQL Editor), inspect `backup_requests` and `backup_logs`:
      ```sql
+     SELECT id, user_id, status, decision_reason, filename, created_at, decided_at
+     FROM backup_requests
+     ORDER BY id DESC;
+
      SELECT id, requested_by_user_id, scope, filename, checksum_sha256, row_count, created_at
      FROM backup_logs
      ORDER BY id DESC;

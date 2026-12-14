@@ -25,6 +25,10 @@ export const restoreFullSchema = z.object({
   filename: z.string().min(1),
 });
 
+export const rejectBackupRequestSchema = z.object({
+  reason: z.string().trim().max(200).optional(),
+});
+
 export const backupUserRecordSchema = z
   .object({
     id: z.number().int().positive(),
@@ -100,4 +104,84 @@ export interface BackupEnvelope extends BackupPayload {
 
 export function computeBackupChecksum(cloudTimestamp: string, data: BackupPayload['data']): string {
   return sha256Hex(JSON.stringify({ cloudTimestamp, data }));
+}
+
+export type BackupRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface BackupRequestSnapshotSummary {
+  filename: string;
+  checksumSha256: string;
+  cloudTimestamp: string;
+  counts: {
+    users: number;
+    messages: number;
+  };
+  bytes: number;
+}
+
+export interface BackupRequestRecord {
+  id: number;
+  userId: number;
+  username?: string;
+  status: BackupRequestStatus;
+  decisionReason: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  snapshot: BackupRequestSnapshotSummary | null;
+}
+
+export interface BackupRequestRowLike {
+  id: number;
+  userId: number;
+  status: string;
+  decisionReason: string | null;
+  filename: string | null;
+  checksumSha256: string | null;
+  cloudTimestamp: Date | string | null;
+  usersCount: number | null;
+  messagesCount: number | null;
+  bytes: number | null;
+  createdAt: Date | string;
+  decidedAt: Date | string | null;
+}
+
+function toIsoTimestamp(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : value;
+}
+
+export function formatBackupRequestRecord(
+  row: BackupRequestRowLike,
+  username?: string,
+): BackupRequestRecord {
+  const hasSnapshot =
+    row.filename !== null &&
+    row.checksumSha256 !== null &&
+    row.cloudTimestamp !== null &&
+    row.usersCount !== null &&
+    row.messagesCount !== null &&
+    row.bytes !== null;
+
+  const snapshot: BackupRequestSnapshotSummary | null = hasSnapshot
+    ? {
+        filename: row.filename!,
+        checksumSha256: row.checksumSha256!,
+        cloudTimestamp: toIsoTimestamp(row.cloudTimestamp!),
+        counts: {
+          users: row.usersCount!,
+          messages: row.messagesCount!,
+        },
+        bytes: row.bytes!,
+      }
+    : null;
+
+  return {
+    id: row.id,
+    userId: row.userId,
+    ...(username !== undefined ? { username } : {}),
+    status: row.status as BackupRequestStatus,
+    decisionReason: row.decisionReason,
+    createdAt: toIsoTimestamp(row.createdAt),
+    decidedAt: row.decidedAt !== null ? toIsoTimestamp(row.decidedAt) : null,
+    snapshot,
+  };
 }

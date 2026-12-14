@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import {
+  backupRequests,
   hashPassword,
   PRE_SEEDED_USERS,
   SCHEMA_DDL,
   users,
 } from '@wa-sister/shared';
-import type { CloudDb } from '@wa-sister/shared';
+import type { BackupRequestRecord, CloudDb } from '@wa-sister/shared';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { createAppServer } from './app.js';
 
@@ -47,19 +49,33 @@ describe('app-server integration', () => {
     db = drizzle(pglite) as unknown as CloudDb;
     await seedUsers(db);
 
+    const pendingByUser = new Map<number, BackupRequestRecord>();
+    let nextMockRequestId = 100;
+
     const mockBackupFetch: typeof fetch = async (input, init) => {
       const headers = new Headers(init?.headers);
-      assert.equal(String(input), 'http://backup.local:4000/backup/user');
+      assert.equal(String(input), 'http://backup.local:4000/backup/requests');
       assert.equal(headers.get('x-backup-key'), BACKUP_API_KEY);
       const body = JSON.parse(String(init?.body)) as { userId: number };
+      const existing = pendingByUser.get(body.userId);
+      if (existing) {
+        return new Response(
+          JSON.stringify({ request: existing, alreadyPending: true }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const created: BackupRequestRecord = {
+        id: nextMockRequestId++,
+        userId: body.userId,
+        status: 'pending',
+        decisionReason: null,
+        createdAt: '2026-11-27T04:00:00.000Z',
+        decidedAt: null,
+        snapshot: null,
+      };
+      pendingByUser.set(body.userId, created);
       return new Response(
-        JSON.stringify({
-          filename: `backup_user_u${body.userId}_2026-11-27T04-00-00-000Z.json`,
-          checksumSha256: 'a'.repeat(64),
-          cloudTimestamp: '2026-11-27T04:00:00.000Z',
-          counts: { users: 1, messages: 0 },
-          bytes: 512,
-        }),
+        JSON.stringify({ request: created, alreadyPending: false }),
         { status: 201, headers: { 'content-type': 'application/json' } },
       );
     };
@@ -206,9 +222,11 @@ describe('app-server integration', () => {
     );
   });
 
-  it('proxies authorized user backup and returns 502 when backup node is unreachable', async () => {
+  it('proxies backup approval requests (201 pending, 200 duplicate, 403 IDOR, 502 unreachable)', async () => {
     const bagas = await loginAs(serverA, 'bagas');
-    const res = await serverA.request('/backups/request', {
+    const yasmin = await loginAs(serverB, 'yasmin');
+
+    const firstRes = await serverA.request('/backups/request', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -216,9 +234,42 @@ describe('app-server integration', () => {
       },
       body: JSON.stringify({}),
     });
-    assert.equal(res.status, 201);
-    const body = (await res.json()) as { filename: string };
-    assert.match(body.filename, /^backup_user_u1_/);
+    assert.equal(firstRes.status, 201);
+    const firstBody = (await firstRes.json()) as {
+      request: BackupRequestRecord;
+      alreadyPending: boolean;
+    };
+    assert.equal(firstBody.alreadyPending, false);
+    assert.equal(firstBody.request.status, 'pending');
+    assert.equal(firstBody.request.userId, bagas.user.id);
+    assert.equal(firstBody.request.snapshot, null);
+
+    const dupRes = await serverA.request('/backups/request', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${bagas.token}`,
+      },
+      body: JSON.stringify({ targetUserId: bagas.user.id }),
+    });
+    assert.equal(dupRes.status, 200);
+    const dupBody = (await dupRes.json()) as {
+      request: BackupRequestRecord;
+      alreadyPending: boolean;
+    };
+    assert.equal(dupBody.alreadyPending, true);
+    assert.equal(dupBody.request.id, firstBody.request.id);
+    assert.equal(dupBody.request.status, 'pending');
+
+    const idorRes = await serverA.request('/backups/request', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${bagas.token}`,
+      },
+      body: JSON.stringify({ targetUserId: yasmin.user.id }),
+    });
+    assert.equal(idorRes.status, 403);
 
     const offlineServer = createAppServer({
       nodeName: 'offline-test',
@@ -236,6 +287,123 @@ describe('app-server integration', () => {
       headers: { authorization: `Bearer ${bagas.token}` },
     });
     assert.equal(downRes.status, 502);
+    const downBody = (await downRes.json()) as { code: string };
+    assert.equal(downBody.code, 'BACKUP_UNREACHABLE');
+  });
+
+  it('serves GET /backups/requests/latest with auth, isolation, status progression, and anti-IDOR', async () => {
+    const bagas = await loginAs(serverA, 'bagas');
+    const yasmin = await loginAs(serverB, 'yasmin');
+
+    const unauthRes = await serverA.request('/backups/requests/latest');
+    assert.equal(unauthRes.status, 401);
+
+    const emptyRes = await serverA.request('/backups/requests/latest', {
+      headers: { authorization: `Bearer ${bagas.token}` },
+    });
+    assert.equal(emptyRes.status, 200);
+    assert.deepEqual(await emptyRes.json(), { request: null });
+
+    // Another user's request must never leak to bagas.
+    await db.insert(backupRequests).values({
+      userId: yasmin.user.id,
+      status: 'pending',
+    });
+
+    const isolatedRes = await serverA.request('/backups/requests/latest', {
+      headers: { authorization: `Bearer ${bagas.token}` },
+    });
+    assert.equal(isolatedRes.status, 200);
+    assert.deepEqual(await isolatedRes.json(), { request: null });
+
+    // Pending request for bagas
+    const [pendingRow] = await db
+      .insert(backupRequests)
+      .values({
+        userId: bagas.user.id,
+        status: 'pending',
+        createdAt: new Date('2026-11-27T04:00:00.000Z'),
+      })
+      .returning();
+
+    const pendingRes = await serverA.request('/backups/requests/latest', {
+      headers: { authorization: `Bearer ${bagas.token}` },
+    });
+    assert.equal(pendingRes.status, 200);
+    const pendingBody = (await pendingRes.json()) as { request: BackupRequestRecord | null };
+    assert.ok(pendingBody.request);
+    assert.equal(pendingBody.request.id, pendingRow.id);
+    assert.equal(pendingBody.request.userId, bagas.user.id);
+    assert.equal(pendingBody.request.username, 'bagas');
+    assert.equal(pendingBody.request.status, 'pending');
+    assert.equal(pendingBody.request.decisionReason, null);
+    assert.equal(pendingBody.request.decidedAt, null);
+    assert.equal(pendingBody.request.snapshot, null);
+
+    // Approved with snapshot metadata
+    const approvedTime = new Date('2026-11-27T04:05:00.000Z');
+    await db
+      .update(backupRequests)
+      .set({
+        status: 'approved',
+        filename: 'backup_user_u1_2026-11-27T04-05-00-000Z.json',
+        checksumSha256: 'b'.repeat(64),
+        cloudTimestamp: approvedTime,
+        usersCount: 1,
+        messagesCount: 3,
+        bytes: 1024,
+        decidedAt: approvedTime,
+      })
+      .where(eq(backupRequests.id, pendingRow.id));
+
+    const approvedRes = await serverA.request('/backups/requests/latest', {
+      headers: { authorization: `Bearer ${bagas.token}` },
+    });
+    assert.equal(approvedRes.status, 200);
+    const approvedBody = (await approvedRes.json()) as { request: BackupRequestRecord | null };
+    assert.ok(approvedBody.request);
+    assert.equal(approvedBody.request.status, 'approved');
+    assert.equal(approvedBody.request.decidedAt, approvedTime.toISOString());
+    assert.deepEqual(approvedBody.request.snapshot, {
+      filename: 'backup_user_u1_2026-11-27T04-05-00-000Z.json',
+      checksumSha256: 'b'.repeat(64),
+      cloudTimestamp: approvedTime.toISOString(),
+      counts: { users: 1, messages: 3 },
+      bytes: 1024,
+    });
+
+    // Newer rejected request with decisionReason supersedes approved
+    const rejectedCreated = new Date('2026-11-27T04:10:00.000Z');
+    const rejectedDecided = new Date('2026-11-27T04:11:00.000Z');
+    const [rejectedRow] = await db
+      .insert(backupRequests)
+      .values({
+        userId: bagas.user.id,
+        status: 'rejected',
+        decisionReason: 'Maintenance window in progress',
+        createdAt: rejectedCreated,
+        decidedAt: rejectedDecided,
+      })
+      .returning();
+
+    const rejectedRes = await serverA.request(`/backups/requests/latest?asUserId=${bagas.user.id}`, {
+      headers: { authorization: `Bearer ${bagas.token}` },
+    });
+    assert.equal(rejectedRes.status, 200);
+    const rejectedBody = (await rejectedRes.json()) as { request: BackupRequestRecord | null };
+    assert.ok(rejectedBody.request);
+    assert.equal(rejectedBody.request.id, rejectedRow.id);
+    assert.equal(rejectedBody.request.status, 'rejected');
+    assert.equal(rejectedBody.request.decisionReason, 'Maintenance window in progress');
+    assert.equal(rejectedBody.request.decidedAt, rejectedDecided.toISOString());
+    assert.equal(rejectedBody.request.snapshot, null);
+
+    // Anti-IDOR on ?asUserId
+    const spoofLatestRes = await serverA.request(
+      `/backups/requests/latest?asUserId=${yasmin.user.id}`,
+      { headers: { authorization: `Bearer ${bagas.token}` } },
+    );
+    assert.equal(spoofLatestRes.status, 403);
   });
 
   it('rejects self-send (400), missing recipient (404), and serves authorized /conversations/:userA/:userB (200)', async () => {
@@ -358,5 +526,12 @@ describe('app-server integration', () => {
       body: JSON.stringify({ recipientId: yasmin.user.id, body: 'after wipe' }),
     });
     assert.equal(sendRes.status, 401);
+
+    const latestRes = await serverA.request('/backups/requests/latest', {
+      headers: { authorization: `Bearer ${bagas.token}` },
+    });
+    assert.equal(latestRes.status, 401);
+    const latestBody = (await latestRes.json()) as { code: string };
+    assert.equal(latestBody.code, 'USER_NOT_FOUND');
   });
 });

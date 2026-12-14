@@ -9,6 +9,7 @@ import {
 import {
   ApiError,
   type AuthSession,
+  type BackupRequestItem,
   type MessageItem,
   type PeerUser,
   api,
@@ -18,7 +19,7 @@ import { ClockSyncPopover, type DbState } from '../components/ClockSync.tsx';
 import { type ClockAnchor, formatHm, formatHms, shortChecksum } from '../lib/format.ts';
 
 interface BannerState {
-  type: 'success' | 'danger';
+  type: 'success' | 'warning' | 'danger';
   heading: string;
   detail?: string;
   showLoginAction?: boolean;
@@ -53,6 +54,7 @@ export function ChatPage({
   const [banner, setBanner] = useState<BannerState | null>(null);
   const [wiped, setWiped] = useState(false);
   const [backupLoading, setBackupLoading] = useState(false);
+  const [pendingBackupRequest, setPendingBackupRequest] = useState<BackupRequestItem | null>(null);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -70,13 +72,36 @@ export function ChatPage({
   const prevLastMsgIdRef = useRef<number | null>(null);
 
   const activePeer = peers.find((p) => p.id === selectedPeerId) ?? null;
+  const pendingBackupId = pendingBackupRequest?.id ?? null;
 
   useEffect(() => {
     document.title = (activePeer ? `${activePeer.username} | ` : '') + 'wa-sister';
   }, [activePeer]);
 
+  const applyBackupOutcome = useCallback((req: BackupRequestItem) => {
+    setPendingBackupRequest(null);
+    if (req.status === 'approved') {
+      setBanner({
+        type: 'success',
+        heading: 'Backup approved and saved to Backup PC',
+        detail: req.snapshot
+          ? `${req.snapshot.filename} · ${req.snapshot.counts.messages} messages · sha256: ${shortChecksum(req.snapshot.checksumSha256)}`
+          : undefined,
+      });
+    } else if (req.status === 'rejected') {
+      setBanner({
+        type: 'danger',
+        heading: 'Backup request rejected by Backup Manager',
+        detail: req.decisionReason
+          ? `Reason: ${req.decisionReason}`
+          : 'No reason provided. You can submit a new backup request.',
+      });
+    }
+  }, []);
+
   const handleUnauthorized = useCallback((err: ApiError) => {
     clearSession();
+    setPendingBackupRequest(null);
     setWiped(true);
     setBanner({
       type: 'danger',
@@ -150,6 +175,76 @@ export function ChatPage({
 
     return () => controller.abort();
   }, [session.token, session.user.id, handleUnauthorized, handleApiFailure]);
+
+  // Restore any pending backup request on mount
+  useEffect(() => {
+    if (wiped) return;
+    const controller = new AbortController();
+
+    api
+      .getLatestBackupRequest(session.token, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        if (res.request?.status === 'pending') {
+          setPendingBackupRequest(res.request);
+          setBanner({
+            type: 'warning',
+            heading: 'Waiting for Backup Manager approval',
+            detail: `Request #${res.request.id} submitted at ${formatHms(new Date(res.request.createdAt))} · Checking status every 2s...`,
+          });
+        }
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized(err);
+        }
+      });
+
+    return () => controller.abort();
+  }, [session.token, wiped, handleUnauthorized]);
+
+  // 2-second backup status polling while a backup request is pending
+  useEffect(() => {
+    if (pendingBackupId === null || wiped) return;
+
+    const controller = new AbortController();
+    let inFlight = false;
+
+    const checkBackupStatus = async () => {
+      if (inFlight || controller.signal.aborted) return;
+      inFlight = true;
+      try {
+        const res = await api.getLatestBackupRequest(session.token, controller.signal);
+        if (controller.signal.aborted) return;
+        if (res.request === null) {
+          setPendingBackupRequest(null);
+        } else if (res.request.status !== 'pending') {
+          applyBackupOutcome(res.request);
+        } else if (res.request.id !== pendingBackupId) {
+          setPendingBackupRequest(res.request);
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized(err);
+        } else if (err instanceof ApiError && err.status === 503) {
+          handleApiFailure(err, 'Failed to check backup status');
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void checkBackupStatus();
+    }, 2000);
+
+    return () => {
+      controller.abort();
+      window.clearInterval(intervalId);
+    };
+  }, [pendingBackupId, session.token, wiped, applyBackupOutcome, handleUnauthorized, handleApiFailure]);
 
   const fetchThread = useCallback(
     async (peerId: number, version: number, signal: AbortSignal) => {
@@ -292,15 +387,22 @@ export function ChatPage({
   }
 
   async function handleBackup() {
-    if (backupLoading || wiped) return;
+    if (backupLoading || pendingBackupRequest !== null || wiped) return;
     setBackupLoading(true);
     try {
       const res = await api.requestUserBackup(session.token);
-      setBanner({
-        type: 'success',
-        heading: 'Backup saved to Backup PC',
-        detail: `${res.filename} · ${res.counts.messages} messages · sha256: ${shortChecksum(res.checksumSha256)}`,
-      });
+      if (res.request.status === 'pending') {
+        setPendingBackupRequest(res.request);
+        setBanner({
+          type: 'warning',
+          heading: res.alreadyPending
+            ? 'Backup request already pending'
+            : 'Backup request sent — waiting for approval',
+          detail: `Request #${res.request.id} submitted at ${formatHms(new Date(res.request.createdAt))} · Checking status every 2s...`,
+        });
+      } else {
+        applyBackupOutcome(res.request);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 502) {
         setBanner({
@@ -552,18 +654,18 @@ export function ChatPage({
               id="backupBtn"
               type="button"
               className="btn btn-secondary"
-              title="Save a personal backup snapshot to the Backup PC"
+              title="Request a personal backup snapshot from the Backup Manager"
               aria-label="Backup My Data"
-              disabled={backupLoading || wiped}
+              disabled={backupLoading || pendingBackupRequest !== null || wiped}
               onClick={handleBackup}
             >
               <span
                 id="backupSpinner"
                 className="spinner"
                 aria-hidden="true"
-                hidden={!backupLoading}
+                hidden={!(backupLoading || pendingBackupRequest !== null)}
               />
-              {!backupLoading ? (
+              {!(backupLoading || pendingBackupRequest !== null) ? (
                 <svg
                   className="icon-sm"
                   viewBox="0 0 24 24"
@@ -582,7 +684,11 @@ export function ChatPage({
               <span id="backupBtnText">
                 {backupLoading ? (
                   <>
-                    Saving<span className="btn-label-desktop"> backup</span>...
+                    Requesting<span className="btn-label-desktop"> backup</span>...
+                  </>
+                ) : pendingBackupRequest !== null ? (
+                  <>
+                    Waiting<span className="btn-label-desktop"> for approval</span>...
                   </>
                 ) : (
                   <>
@@ -607,7 +713,7 @@ export function ChatPage({
           <div id="bannerSlot" className="banner-slot" aria-live="polite">
             {banner ? (
               <div
-                className={`alert ${banner.type === 'success' ? 'alert-success' : 'alert-danger'}`}
+                className={`alert alert-${banner.type}`}
                 role={banner.type === 'danger' ? 'alert' : 'status'}
               >
                 <div className="banner-body">

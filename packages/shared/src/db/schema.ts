@@ -1,4 +1,5 @@
-import { index, integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { index, integer, pgTable, serial, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -38,3 +39,30 @@ export const backupLogs = pgTable('backup_logs', {
   rowCount: integer('row_count').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const backupRequests = pgTable(
+  'backup_requests',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    status: text('status').notNull().default('pending'),
+    decisionReason: text('decision_reason'),
+    filename: text('filename'),
+    checksumSha256: text('checksum_sha256'),
+    cloudTimestamp: timestamp('cloud_timestamp', { withTimezone: true }),
+    usersCount: integer('users_count'),
+    messagesCount: integer('messages_count'),
+    bytes: integer('bytes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('idx_backup_requests_one_pending_per_user')
+      .on(t.userId)
+      .where(sql`status = 'pending'`),
+    index('idx_backup_requests_status_created').on(t.status, t.createdAt, t.id),
+    index('idx_backup_requests_user_created').on(t.userId, t.createdAt, t.id),
+  ],
+);

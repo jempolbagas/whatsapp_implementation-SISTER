@@ -14,6 +14,12 @@ const baseUrl = (
 
 const [cmd, arg] = process.argv.slice(2);
 
+function parsePositiveInt(raw: string | undefined): number | null {
+  if (!raw || !/^[1-9]\d*$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 async function callBackup(method: 'GET' | 'POST', endpoint: string, body?: unknown) {
   const res = await fetch(`${baseUrl}${endpoint}`, {
     method,
@@ -46,7 +52,31 @@ switch (cmd) {
     }
     await callBackup('POST', '/restore/full', { filename: arg });
     break;
+  case 'requests':
+    await callBackup('GET', '/backup/requests');
+    break;
+  case 'approve': {
+    const id = parsePositiveInt(arg);
+    if (!id) {
+      console.error('Usage: npm run backup:approve -- <requestId>');
+      process.exit(1);
+    }
+    await callBackup('POST', `/backup/requests/${id}/approve`, {});
+    break;
+  }
+  case 'reject': {
+    const id = parsePositiveInt(arg);
+    if (!id) {
+      console.error('Usage: npm run backup:reject -- <requestId> [reason]');
+      process.exit(1);
+    }
+    const reason = process.argv.slice(4).join(' ').trim();
+    await callBackup('POST', `/backup/requests/${id}/reject`, reason ? { reason } : {});
+    break;
+  }
   default:
-    console.error('Usage: cli <health|full|list|restore <filename>>');
+    console.error(
+      'Usage: cli <health|full|list|restore <filename>|requests|approve <id>|reject <id> [reason]>',
+    );
     process.exit(1);
 }

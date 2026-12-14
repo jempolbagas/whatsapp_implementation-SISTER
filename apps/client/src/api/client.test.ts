@@ -177,8 +177,43 @@ describe('client api & formatters', () => {
     assert.equal(result.users.every((u) => !('email' in u)), true);
   });
 
-  it('requestUserBackup preserves 502 BACKUP_UNREACHABLE', async () => {
-    const client = createApiClient({
+  it('requestUserBackup posts {} with Bearer token, returns { request, alreadyPending }, and preserves 502 BACKUP_UNREACHABLE', async () => {
+    let seenUrl = '';
+    let seenMethod = '';
+    let authHeader = '';
+    let seenBody = '';
+    const pendingRequest = {
+      id: 7,
+      userId: 1,
+      username: 'bagas',
+      status: 'pending' as const,
+      decisionReason: null,
+      createdAt: '2026-11-30T10:00:00.000Z',
+      decidedAt: null,
+      snapshot: null,
+    };
+
+    const okClient = createApiClient({
+      baseUrl: 'http://localhost:3001',
+      fetchImpl: async (url, init) => {
+        seenUrl = String(url);
+        seenMethod = init?.method ?? '';
+        authHeader = new Headers(init?.headers).get('Authorization') ?? '';
+        seenBody = String(init?.body ?? '');
+        return new Response(
+          JSON.stringify({ request: pendingRequest, alreadyPending: false }),
+          { status: 202, headers: { 'content-type': 'application/json' } },
+        );
+      },
+    });
+    const res = await okClient.requestUserBackup('tok-123');
+    assert.equal(seenUrl, 'http://localhost:3001/backups/request');
+    assert.equal(seenMethod, 'POST');
+    assert.equal(authHeader, 'Bearer tok-123');
+    assert.deepEqual(JSON.parse(seenBody), {});
+    assert.deepEqual(res, { request: pendingRequest, alreadyPending: false });
+
+    const failClient = createApiClient({
       baseUrl: 'http://localhost:3001',
       fetchImpl: async () =>
         new Response(
@@ -187,9 +222,85 @@ describe('client api & formatters', () => {
         ),
     });
     await assert.rejects(
-      () => client.requestUserBackup('tok-123'),
+      () => failClient.requestUserBackup('tok-123'),
       (err: unknown) =>
         err instanceof ApiError && err.status === 502 && err.code === 'BACKUP_UNREACHABLE',
+    );
+  });
+
+  it('getLatestBackupRequest handles pending, approved with snapshot, rejected with reason, null, and 401', async () => {
+    const pendingItem = {
+      id: 11,
+      userId: 1,
+      status: 'pending' as const,
+      decisionReason: null,
+      createdAt: '2026-11-30T10:00:00.000Z',
+      decidedAt: null,
+      snapshot: null,
+    };
+    const approvedItem = {
+      id: 11,
+      userId: 1,
+      status: 'approved' as const,
+      decisionReason: null,
+      createdAt: '2026-11-30T10:00:00.000Z',
+      decidedAt: '2026-11-30T10:01:00.000Z',
+      snapshot: {
+        filename: 'user-1-20261130.json',
+        checksumSha256: 'abcdef0123456789abcdef0123456789',
+        cloudTimestamp: '2026-11-30T10:01:00.000Z',
+        counts: { users: 1, messages: 12 },
+        bytes: 2048,
+      },
+    };
+    const rejectedItem = {
+      id: 12,
+      userId: 1,
+      status: 'rejected' as const,
+      decisionReason: 'Storage maintenance window',
+      createdAt: '2026-11-30T10:05:00.000Z',
+      decidedAt: '2026-11-30T10:06:00.000Z',
+      snapshot: null,
+    };
+
+    const cases = [
+      { request: pendingItem },
+      { request: approvedItem },
+      { request: rejectedItem },
+      { request: null },
+    ];
+
+    for (const payload of cases) {
+      let seenUrl = '';
+      let authHeader = '';
+      const client = createApiClient({
+        baseUrl: 'http://localhost:3001',
+        fetchImpl: async (url, init) => {
+          seenUrl = String(url);
+          authHeader = new Headers(init?.headers).get('Authorization') ?? '';
+          return new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      });
+      const result = await client.getLatestBackupRequest('tok-123');
+      assert.equal(seenUrl, 'http://localhost:3001/backups/requests/latest');
+      assert.equal(authHeader, 'Bearer tok-123');
+      assert.deepEqual(result, payload);
+    }
+
+    const unauthClient = createApiClient({
+      baseUrl: 'http://localhost:3001',
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ error: 'Unauthorized' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+    await assert.rejects(
+      () => unauthClient.getLatestBackupRequest('tok-123'),
+      (err: unknown) => err instanceof ApiError && err.status === 401,
     );
   });
 

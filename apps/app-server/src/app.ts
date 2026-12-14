@@ -1,4 +1,6 @@
 import {
+  backupRequests,
+  formatBackupRequestRecord,
   getCloudTime,
   isDbConnectionError,
   loginSchema,
@@ -9,7 +11,7 @@ import {
   verifyPassword,
 } from '@wa-sister/shared';
 import type { CloudDb } from '@wa-sister/shared';
-import { and, asc, eq, inArray, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
@@ -287,7 +289,7 @@ export function createAppServer(opts: AppServerOptions) {
 
     const baseUrl = opts.backupServerUrl.replace(/\/+$/, '');
     try {
-      const res = await fetchFn(`${baseUrl}/backup/user`, {
+      const res = await fetchFn(`${baseUrl}/backup/requests`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -304,6 +306,38 @@ export function createAppServer(opts: AppServerOptions) {
         502,
       );
     }
+  });
+
+  app.get('/backups/requests/latest', async (c) => {
+    const authUserId = c.get('authUserId');
+    const asUserRaw = c.req.query('asUserId');
+    if (asUserRaw !== undefined && parsePositiveInt(asUserRaw) !== authUserId) {
+      return c.json({ error: 'Forbidden: cannot read backup requests as another user' }, 403);
+    }
+
+    const [user] = await opts.db
+      .select({ id: users.id, username: users.username })
+      .from(users)
+      .where(eq(users.id, authUserId))
+      .limit(1);
+
+    if (!user) {
+      return c.json(
+        { error: 'User record missing (database unavailable or wiped)', code: 'USER_NOT_FOUND' },
+        401,
+      );
+    }
+
+    const [latest] = await opts.db
+      .select()
+      .from(backupRequests)
+      .where(eq(backupRequests.userId, authUserId))
+      .orderBy(desc(backupRequests.createdAt), desc(backupRequests.id))
+      .limit(1);
+
+    return c.json({
+      request: latest ? formatBackupRequestRecord(latest, user.username) : null,
+    });
   });
 
   return app;

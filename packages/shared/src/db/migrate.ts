@@ -34,6 +34,31 @@ CREATE TABLE IF NOT EXISTS backup_logs (
   row_count INTEGER NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS backup_requests (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  decision_reason TEXT,
+  filename TEXT,
+  checksum_sha256 TEXT,
+  cloud_timestamp TIMESTAMPTZ,
+  users_count INTEGER,
+  messages_count INTEGER,
+  bytes INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  decided_at TIMESTAMPTZ
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_requests_one_pending_per_user
+  ON backup_requests (user_id)
+  WHERE status = 'pending';
+
+CREATE INDEX IF NOT EXISTS idx_backup_requests_status_created
+  ON backup_requests (status, created_at ASC, id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_backup_requests_user_created
+  ON backup_requests (user_id, created_at DESC, id DESC);
 `;
 
 async function main() {
@@ -41,7 +66,7 @@ async function main() {
   const { pool } = createDb();
   try {
     await pool.query(SCHEMA_DDL);
-    console.log('Schema pushed successfully (users, messages, backup_logs).');
+    console.log('Schema pushed successfully (users, messages, backup_logs, backup_requests).');
   } finally {
     await pool.end();
   }

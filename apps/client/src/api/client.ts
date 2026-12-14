@@ -48,6 +48,28 @@ export interface BackupResponse {
   bytes: number;
 }
 
+export type BackupRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface BackupRequestItem {
+  id: number;
+  userId: number;
+  username?: string;
+  status: BackupRequestStatus;
+  decisionReason: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  snapshot: BackupResponse | null;
+}
+
+export interface RequestBackupResponse {
+  request: BackupRequestItem;
+  alreadyPending: boolean;
+}
+
+export interface LatestBackupRequestResponse {
+  request: BackupRequestItem | null;
+}
+
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -185,11 +207,22 @@ export function createApiClient(opts?: { baseUrl?: string; fetchImpl?: typeof fe
       });
     },
 
-    requestUserBackup(token: string): Promise<BackupResponse> {
-      return requestJson<BackupResponse>('/backups/request', {
+    requestUserBackup(token: string): Promise<RequestBackupResponse> {
+      return requestJson<RequestBackupResponse>('/backups/request', {
         method: 'POST',
         token,
         body: JSON.stringify({}),
+      });
+    },
+
+    getLatestBackupRequest(
+      token: string,
+      signal?: AbortSignal,
+    ): Promise<LatestBackupRequestResponse> {
+      return requestJson<LatestBackupRequestResponse>('/backups/requests/latest', {
+        method: 'GET',
+        token,
+        signal,
       });
     },
   };

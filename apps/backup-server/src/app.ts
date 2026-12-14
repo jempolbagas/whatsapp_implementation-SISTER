@@ -2,12 +2,15 @@ import {
   assertWindowsAndLinuxSafeFilename,
   backupEnvelopeSchema,
   backupLogs,
+  backupRequests,
   backupUserSchema,
   buildSafeBackupFilename,
   computeBackupChecksum,
+  formatBackupRequestRecord,
   getCloudTime,
   isDbConnectionError,
   messages,
+  rejectBackupRequestSchema,
   restoreFullSchema,
   safeKeyEqual,
   users,
@@ -19,7 +22,7 @@ import type {
   BackupUserRecord,
   CloudDb,
 } from '@wa-sister/shared';
-import { asc, count, eq, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { constants } from 'node:fs';
 import { access, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
@@ -32,8 +35,28 @@ export interface BackupServerOptions {
   backupApiKey: string;
 }
 
+function parsePositiveInt(raw: string | undefined): number | null {
+  if (!raw || !/^[1-9]\d*$/.test(raw)) {
+    return null;
+  }
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth += 1) {
+    if ('code' in current && (current as { code?: unknown }).code === '23505') {
+      return true;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export function createBackupServer(opts: BackupServerOptions) {
   const app = new Hono();
+  const activeApprovals = new Set<number>();
 
   app.onError((err, c) => {
     if (isDbConnectionError(err)) {
@@ -199,13 +222,7 @@ export function createBackupServer(opts: BackupServerOptions) {
     );
   });
 
-  app.post('/backup/user', async (c) => {
-    const parsed = backupUserSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid userId', details: parsed.error.flatten() }, 400);
-    }
-
-    const { userId } = parsed.data;
+  async function exportUserSnapshot(userId: number) {
     const userRows = await opts.db
       .select({
         id: users.id,
@@ -217,7 +234,7 @@ export function createBackupServer(opts: BackupServerOptions) {
       .where(eq(users.id, userId));
 
     if (userRows.length === 0) {
-      return c.json({ error: 'User not found' }, 404);
+      return null;
     }
 
     const [messageRows, cloudTime] = await Promise.all([
@@ -229,7 +246,7 @@ export function createBackupServer(opts: BackupServerOptions) {
       getCloudTime(opts.db),
     ]);
 
-    const snapshot = await writeBackupSnapshot({
+    return writeBackupSnapshot({
       scope: 'user',
       userId,
       label: `u${userId}`,
@@ -248,8 +265,240 @@ export function createBackupServer(opts: BackupServerOptions) {
         createdAt: m.createdAt.toISOString(),
       })),
     });
+  }
+
+  app.post('/backup/user', async (c) => {
+    const parsed = backupUserSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid userId', details: parsed.error.flatten() }, 400);
+    }
+
+    const snapshot = await exportUserSnapshot(parsed.data.userId);
+    if (!snapshot) {
+      return c.json({ error: 'User not found' }, 404);
+    }
 
     return c.json(snapshot, 201);
+  });
+
+  app.post('/backup/requests', async (c) => {
+    const parsed = backupUserSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid userId', details: parsed.error.flatten() }, 400);
+    }
+
+    const { userId } = parsed.data;
+    const [user] = await opts.db
+      .select({ id: users.id, username: users.username })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (!user) {
+      return c.json({ error: 'User not found' }, 404);
+    }
+
+    const [existing] = await opts.db
+      .select()
+      .from(backupRequests)
+      .where(and(eq(backupRequests.userId, userId), eq(backupRequests.status, 'pending')))
+      .limit(1);
+
+    if (existing) {
+      return c.json(
+        { request: formatBackupRequestRecord(existing, user.username), alreadyPending: true },
+        200,
+      );
+    }
+
+    try {
+      const [created] = await opts.db
+        .insert(backupRequests)
+        .values({ userId, status: 'pending' })
+        .returning();
+      return c.json(
+        { request: formatBackupRequestRecord(created, user.username), alreadyPending: false },
+        201,
+      );
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        const [raced] = await opts.db
+          .select()
+          .from(backupRequests)
+          .where(and(eq(backupRequests.userId, userId), eq(backupRequests.status, 'pending')))
+          .limit(1);
+        if (raced) {
+          return c.json(
+            { request: formatBackupRequestRecord(raced, user.username), alreadyPending: true },
+            200,
+          );
+        }
+      }
+      throw err;
+    }
+  });
+
+  app.get('/backup/requests', async (c) => {
+    const [pendingRows, recentRows] = await Promise.all([
+      opts.db
+        .select({ request: backupRequests, username: users.username })
+        .from(backupRequests)
+        .innerJoin(users, eq(backupRequests.userId, users.id))
+        .where(eq(backupRequests.status, 'pending'))
+        .orderBy(asc(backupRequests.createdAt), asc(backupRequests.id)),
+      opts.db
+        .select({ request: backupRequests, username: users.username })
+        .from(backupRequests)
+        .innerJoin(users, eq(backupRequests.userId, users.id))
+        .where(inArray(backupRequests.status, ['approved', 'rejected']))
+        .orderBy(desc(backupRequests.decidedAt), desc(backupRequests.id))
+        .limit(10),
+    ]);
+
+    return c.json({
+      pending: pendingRows.map((row) => formatBackupRequestRecord(row.request, row.username)),
+      recent: recentRows.map((row) => formatBackupRequestRecord(row.request, row.username)),
+    });
+  });
+
+  app.post('/backup/requests/:id/approve', async (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) {
+      return c.json({ error: 'Invalid backup request id' }, 400);
+    }
+
+    if (activeApprovals.has(id)) {
+      return c.json({ error: 'Approval already in progress', code: 'APPROVAL_IN_PROGRESS' }, 409);
+    }
+
+    const [found] = await opts.db
+      .select({ request: backupRequests, username: users.username })
+      .from(backupRequests)
+      .innerJoin(users, eq(backupRequests.userId, users.id))
+      .where(eq(backupRequests.id, id))
+      .limit(1);
+
+    if (!found) {
+      return c.json({ error: 'Backup request not found' }, 404);
+    }
+
+    if (found.request.status !== 'pending') {
+      return c.json(
+        {
+          error: 'Backup request already decided',
+          code: 'REQUEST_ALREADY_DECIDED',
+          status: found.request.status,
+        },
+        409,
+      );
+    }
+
+    if (activeApprovals.has(id)) {
+      return c.json({ error: 'Approval already in progress', code: 'APPROVAL_IN_PROGRESS' }, 409);
+    }
+
+    activeApprovals.add(id);
+    try {
+      const snapshot = await exportUserSnapshot(found.request.userId);
+      if (!snapshot) {
+        return c.json({ error: 'User not found' }, 404);
+      }
+
+      const [updated] = await opts.db
+        .update(backupRequests)
+        .set({
+          status: 'approved',
+          decidedAt: sql`NOW()`,
+          filename: snapshot.filename,
+          checksumSha256: snapshot.checksumSha256,
+          cloudTimestamp: new Date(snapshot.cloudTimestamp),
+          usersCount: snapshot.counts.users,
+          messagesCount: snapshot.counts.messages,
+          bytes: snapshot.bytes,
+        })
+        .where(and(eq(backupRequests.id, id), eq(backupRequests.status, 'pending')))
+        .returning();
+
+      if (!updated) {
+        return c.json(
+          { error: 'Backup request already decided', code: 'REQUEST_ALREADY_DECIDED' },
+          409,
+        );
+      }
+
+      return c.json({ request: formatBackupRequestRecord(updated, found.username) }, 200);
+    } finally {
+      activeApprovals.delete(id);
+    }
+  });
+
+  app.post('/backup/requests/:id/reject', async (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) {
+      return c.json({ error: 'Invalid backup request id' }, 400);
+    }
+
+    const rawText = await c.req.text();
+    let rawBody: unknown = {};
+    if (rawText.trim().length > 0) {
+      try {
+        rawBody = JSON.parse(rawText);
+      } catch {
+        return c.json({ error: 'Invalid rejection payload' }, 400);
+      }
+    }
+
+    const parsed = rejectBackupRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        { error: 'Invalid rejection payload', details: parsed.error.flatten() },
+        400,
+      );
+    }
+
+    if (activeApprovals.has(id)) {
+      return c.json({ error: 'Approval already in progress', code: 'APPROVAL_IN_PROGRESS' }, 409);
+    }
+
+    const reason = parsed.data.reason ? parsed.data.reason : null;
+    const [updated] = await opts.db
+      .update(backupRequests)
+      .set({
+        status: 'rejected',
+        decisionReason: reason,
+        decidedAt: sql`NOW()`,
+      })
+      .where(and(eq(backupRequests.id, id), eq(backupRequests.status, 'pending')))
+      .returning();
+
+    if (!updated) {
+      const [existing] = await opts.db
+        .select({ status: backupRequests.status })
+        .from(backupRequests)
+        .where(eq(backupRequests.id, id))
+        .limit(1);
+
+      if (!existing) {
+        return c.json({ error: 'Backup request not found' }, 404);
+      }
+
+      return c.json(
+        {
+          error: 'Backup request already decided',
+          code: 'REQUEST_ALREADY_DECIDED',
+          status: existing.status,
+        },
+        409,
+      );
+    }
+
+    const [user] = await opts.db
+      .select({ username: users.username })
+      .from(users)
+      .where(eq(users.id, updated.userId))
+      .limit(1);
+
+    return c.json({ request: formatBackupRequestRecord(updated, user?.username) }, 200);
   });
 
   app.post('/backup/full', async (c) => {

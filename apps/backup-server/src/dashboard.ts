@@ -368,6 +368,39 @@ export function renderBackupDashboardHtml(): string {
       cursor: not-allowed;
     }
 
+    .btn-danger {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-block-size: 36px;
+      padding: 6px 12px;
+      border: 1px solid var(--danger-border);
+      border-radius: var(--radius-sm);
+      background-color: var(--danger-bg);
+      color: var(--danger);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      transition: background-color 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease);
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background-color: var(--danger);
+      border-color: var(--danger);
+      color: #FFFFFF;
+    }
+
+    .btn-danger:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .row-actions .btn-primary {
+      min-block-size: 36px;
+      padding: 6px 12px;
+      font-size: var(--text-sm);
+    }
+
     .unlock-submit {
       inline-size: 100%;
     }
@@ -511,12 +544,27 @@ export function renderBackupDashboardHtml(): string {
       text-overflow: ellipsis;
     }
 
-    /* Snapshots Section */
+    /* Snapshots & Requests Sections */
     .section-panel {
       background-color: var(--bg-surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
       overflow: hidden;
+    }
+
+    .section-panel + .section-panel {
+      margin-block-start: 24px;
+    }
+
+    .section-head-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .panel-banner {
+      margin: 16px 20px;
     }
 
     .section-head {
@@ -611,6 +659,18 @@ export function renderBackupDashboardHtml(): string {
       inline-size: 20%;
     }
 
+    .col-req {
+      inline-size: 42%;
+    }
+
+    .col-requested {
+      inline-size: 30%;
+    }
+
+    .col-req-actions {
+      inline-size: 28%;
+    }
+
     .snapshots-table tbody th {
       position: sticky;
       inset-inline-start: 0;
@@ -669,6 +729,62 @@ export function renderBackupDashboardHtml(): string {
       color: var(--danger);
     }
 
+    .scope-warning {
+      background-color: var(--warning-bg);
+      border-color: var(--warning-border);
+      color: var(--warning);
+    }
+
+    .recent-decisions {
+      padding: 16px 20px 20px;
+      border-block-start: 1px solid var(--border);
+    }
+
+    .recent-decisions h3 {
+      margin: 0 0 10px;
+      font-size: var(--text-sm);
+      font-weight: 700;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .recent-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .recent-list li {
+      padding: 10px 12px;
+      border-block-end: 1px solid var(--border);
+      font-size: var(--text-sm);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .recent-list li:last-child {
+      border-block-end: 0;
+    }
+
+    .recent-main {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      min-inline-size: 0;
+    }
+
+    .recent-detail {
+      color: var(--text-secondary);
+      overflow-wrap: anywhere;
+    }
+
     .row-actions {
       display: flex;
       align-items: center;
@@ -708,6 +824,11 @@ export function renderBackupDashboardHtml(): string {
         --label-3: "Size";
         --label-4: "Modified";
         --label-5: "Actions";
+      }
+
+      .requests-table {
+        --label-2: "Requested (Cloud DB)";
+        --label-3: "Actions";
       }
 
       .snapshots-table thead {
@@ -928,6 +1049,8 @@ export function renderBackupDashboardHtml(): string {
       .btn-header,
       .btn-secondary,
       .btn-restore,
+      .btn-danger,
+      .row-actions .btn-primary,
       .poll-toggle {
         min-block-size: 44px;
       }
@@ -1044,6 +1167,48 @@ export function renderBackupDashboardHtml(): string {
         </div>
       </div>
 
+      <section class="section-panel" aria-labelledby="requests-heading">
+        <div class="section-head">
+          <div>
+            <div class="section-head-title">
+              <h2 id="requests-heading">User backup requests</h2>
+              <span id="pending-requests-badge" class="scope-status scope-user tabular">0 pending</span>
+            </div>
+            <p class="section-sub">Approve to export an isolated user snapshot to local disk, or reject with an optional reason.</p>
+          </div>
+        </div>
+
+        <div id="requests-error" class="banner banner-warning panel-banner" role="alert" hidden>
+          <div class="banner-body">
+            <p class="banner-title">Backup request queue unavailable</p>
+            <p id="requests-error-text" class="banner-detail"></p>
+          </div>
+        </div>
+
+        <div id="requests-empty" class="empty-state" hidden>
+          No pending user backup requests.
+        </div>
+
+        <div id="pending-requests-table-region" tabindex="0" role="region" aria-labelledby="pending-requests-caption" class="table-wrapper" hidden>
+          <table class="snapshots-table requests-table">
+            <caption id="pending-requests-caption" class="visually-hidden">Pending user backup requests awaiting manager approval</caption>
+            <thead>
+              <tr>
+                <th scope="col" class="col-req">Request</th>
+                <th scope="col" class="col-requested">Requested (Cloud DB)</th>
+                <th scope="col" class="col-req-actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="pending-requests-tbody"></tbody>
+          </table>
+        </div>
+
+        <div id="recent-decisions-block" class="recent-decisions" hidden>
+          <h3>Recent decisions</h3>
+          <ul id="recent-decisions-list" class="recent-list"></ul>
+        </div>
+      </section>
+
       <section class="section-panel" aria-labelledby="snapshots-heading">
         <div class="section-head">
           <div>
@@ -1074,6 +1239,35 @@ export function renderBackupDashboardHtml(): string {
       </section>
     </div>
   </main>
+
+  <!-- Reject Backup Request Modal -->
+  <dialog id="reject-dialog" closedby="any" aria-labelledby="reject-dialog-title">
+    <div class="dialog-head">
+      <h1 id="reject-dialog-title">Reject backup request</h1>
+    </div>
+    <form id="reject-form" method="dialog">
+      <div class="dialog-body">
+        <p id="reject-dialog-target">Reject pending user backup request.</p>
+        <div class="field">
+          <label for="reject-reason-input">Rejection reason (optional)</label>
+          <span id="reject-reason-hint" class="field-hint">Shown to the requester in their chat app (max 200 characters).</span>
+          <input
+            id="reject-reason-input"
+            class="input-text"
+            type="text"
+            maxlength="200"
+            aria-describedby="reject-reason-hint"
+            placeholder="e.g., Disk maintenance in progress"
+            autofocus
+          >
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <button type="submit" value="cancel" class="btn-secondary" formnovalidate>Cancel</button>
+        <button id="reject-confirm-btn" type="submit" value="confirm" class="btn-danger">Reject request</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Restore Confirmation Modal -->
   <dialog id="restore-dialog" closedby="any" aria-labelledby="restore-dialog-title">
@@ -1146,6 +1340,21 @@ export function renderBackupDashboardHtml(): string {
       const snapshotsTableRegion = document.getElementById('snapshots-table-region');
       const snapshotsTbody = document.getElementById('snapshots-tbody');
 
+      const pendingRequestsBadge = document.getElementById('pending-requests-badge');
+      const requestsError = document.getElementById('requests-error');
+      const requestsErrorText = document.getElementById('requests-error-text');
+      const requestsEmpty = document.getElementById('requests-empty');
+      const pendingRequestsTableRegion = document.getElementById('pending-requests-table-region');
+      const pendingRequestsTbody = document.getElementById('pending-requests-tbody');
+      const recentDecisionsBlock = document.getElementById('recent-decisions-block');
+      const recentDecisionsList = document.getElementById('recent-decisions-list');
+
+      const rejectDialog = document.getElementById('reject-dialog');
+      const rejectForm = document.getElementById('reject-form');
+      const rejectDialogTarget = document.getElementById('reject-dialog-target');
+      const rejectReasonInput = document.getElementById('reject-reason-input');
+      const rejectConfirmBtn = document.getElementById('reject-confirm-btn');
+
       const restoreDialog = document.getElementById('restore-dialog');
       const restoreFilenameEl = document.getElementById('restore-filename');
       const restoreSummaryEl = document.getElementById('restore-summary');
@@ -1163,7 +1372,10 @@ export function renderBackupDashboardHtml(): string {
       let inspectSeq = 0;
       let restoreInspectSeq = 0;
       let lastBackupsSignature = null;
+      let lastRequestsSignature = null;
       let pendingRestoreFilename = null;
+      let pendingRejectRequest = null;
+      const decidingRequestIds = new Set();
 
       // Light-dismiss fallback for browsers without <dialog closedby="any">
       if (!('closedBy' in HTMLDialogElement.prototype)) {
@@ -1265,6 +1477,13 @@ export function renderBackupDashboardHtml(): string {
         }
       }
 
+      function syncRequestButtons() {
+        for (const btn of pendingRequestsTbody.querySelectorAll('button[data-request-id]')) {
+          const reqId = Number(btn.dataset.requestId);
+          btn.disabled = decidingRequestIds.has(reqId);
+        }
+      }
+
       function lockConsole(reason) {
         sessionEpoch += 1;
         inspectSeq += 1;
@@ -1275,7 +1494,10 @@ export function renderBackupDashboardHtml(): string {
         pendingRefresh = false;
         isRestoring = false;
         lastBackupsSignature = null;
+        lastRequestsSignature = null;
         pendingRestoreFilename = null;
+        pendingRejectRequest = null;
+        decidingRequestIds.clear();
         refreshBtn.disabled = false;
         refreshBtn.textContent = 'Refresh';
         createFullBtn.disabled = false;
@@ -1283,6 +1505,10 @@ export function renderBackupDashboardHtml(): string {
         unlockSubmitBtn.disabled = false;
         unlockSubmitBtn.textContent = 'Unlock console';
         sessionStorage.removeItem(STORAGE_KEY);
+        if (rejectDialog.open) {
+          rejectDialog.returnValue = '';
+          rejectDialog.close();
+        }
         if (restoreDialog.open) {
           restoreDialog.returnValue = '';
           restoreDialog.close();
@@ -1291,6 +1517,14 @@ export function renderBackupDashboardHtml(): string {
           inspectDialog.returnValue = '';
           inspectDialog.close();
         }
+        pendingRequestsBadge.textContent = '0 pending';
+        pendingRequestsBadge.className = 'scope-status scope-user tabular';
+        pendingRequestsTbody.textContent = '';
+        pendingRequestsTableRegion.hidden = true;
+        requestsEmpty.hidden = true;
+        requestsError.hidden = true;
+        recentDecisionsList.textContent = '';
+        recentDecisionsBlock.hidden = true;
         snapshotsTbody.textContent = '';
         snapshotsTableRegion.hidden = true;
         snapshotsEmpty.hidden = true;
@@ -1467,6 +1701,213 @@ export function renderBackupDashboardHtml(): string {
         }
       }
 
+      function renderRequests(pending, recent) {
+        pendingRequestsBadge.textContent = pending.length + ' pending';
+        pendingRequestsBadge.className = 'scope-status tabular ' + (pending.length > 0 ? 'scope-warning' : 'scope-user');
+        if (apiKey) {
+          document.title = pending.length > 0
+            ? '(' + pending.length + ') Backup Storage Console | wa-sister'
+            : 'Backup Storage Console | wa-sister';
+        }
+
+        const signature = JSON.stringify({ pending, recent });
+        if (signature === lastRequestsSignature) {
+          syncRequestButtons();
+          return;
+        }
+        lastRequestsSignature = signature;
+
+        pendingRequestsTbody.textContent = '';
+        if (pending.length === 0) {
+          requestsEmpty.hidden = false;
+          pendingRequestsTableRegion.hidden = true;
+        } else {
+          requestsEmpty.hidden = true;
+          pendingRequestsTableRegion.hidden = false;
+
+          for (const req of pending) {
+            const tr = document.createElement('tr');
+            const label = '#' + req.id + ' ' + (req.username || 'user') + ' (User #' + req.userId + ')';
+
+            const th = document.createElement('th');
+            th.scope = 'row';
+            th.className = 'tabular';
+            th.textContent = label;
+
+            const tdRequested = document.createElement('td');
+            tdRequested.className = 'tabular';
+            tdRequested.textContent = formatTimestamp(req.createdAt);
+
+            const tdActions = document.createElement('td');
+            const actionsWrap = document.createElement('div');
+            actionsWrap.className = 'row-actions';
+
+            const approveBtn = document.createElement('button');
+            approveBtn.type = 'button';
+            approveBtn.className = 'btn-primary';
+            approveBtn.dataset.requestId = String(req.id);
+            approveBtn.disabled = decidingRequestIds.has(req.id);
+            approveBtn.textContent = 'Approve';
+            const approveSr = document.createElement('span');
+            approveSr.className = 'visually-hidden';
+            approveSr.textContent = ' request ' + label;
+            approveBtn.append(approveSr);
+            approveBtn.addEventListener('click', () => {
+              void handleApproveRequest(req);
+            });
+
+            const rejectBtn = document.createElement('button');
+            rejectBtn.type = 'button';
+            rejectBtn.className = 'btn-danger';
+            rejectBtn.dataset.requestId = String(req.id);
+            rejectBtn.disabled = decidingRequestIds.has(req.id);
+            rejectBtn.textContent = 'Reject';
+            const rejectSr = document.createElement('span');
+            rejectSr.className = 'visually-hidden';
+            rejectSr.textContent = ' request ' + label;
+            rejectBtn.append(rejectSr);
+            rejectBtn.addEventListener('click', () => {
+              openRejectDialog(req);
+            });
+
+            actionsWrap.append(approveBtn, rejectBtn);
+            tdActions.append(actionsWrap);
+            tr.append(th, tdRequested, tdActions);
+            pendingRequestsTbody.append(tr);
+          }
+        }
+
+        recentDecisionsList.textContent = '';
+        if (recent.length === 0) {
+          recentDecisionsBlock.hidden = true;
+        } else {
+          recentDecisionsBlock.hidden = false;
+          for (const item of recent) {
+            const li = document.createElement('li');
+            const left = document.createElement('div');
+            left.className = 'recent-main';
+
+            const idSpan = document.createElement('strong');
+            idSpan.className = 'tabular';
+            idSpan.textContent = '#' + item.id + ' ' + (item.username || ('User #' + item.userId));
+
+            const badge = document.createElement('span');
+            badge.className = 'scope-status ' + (item.status === 'approved' ? 'scope-full' : 'scope-error');
+            badge.textContent = item.status === 'approved' ? 'Approved' : 'Rejected';
+
+            const detail = document.createElement('span');
+            detail.className = 'recent-detail tabular';
+            if (item.status === 'approved') {
+              detail.textContent = item.snapshot ? item.snapshot.filename : 'Snapshot written';
+            } else {
+              detail.textContent = item.decisionReason || 'No reason provided';
+            }
+
+            left.append(idSpan, badge, detail);
+
+            const ts = document.createElement('span');
+            ts.className = 'row-note tabular';
+            ts.textContent = formatTimestamp(item.decidedAt || item.createdAt);
+
+            li.append(left, ts);
+            recentDecisionsList.append(li);
+          }
+        }
+      }
+
+      async function handleApproveRequest(req) {
+        if (!apiKey || decidingRequestIds.has(req.id)) return;
+        const epoch = sessionEpoch;
+        decidingRequestIds.add(req.id);
+        syncRequestButtons();
+        showBanner(
+          'warning',
+          'Approving backup request #' + req.id + '...',
+          'Exporting isolated user snapshot for ' + (req.username || ('User #' + req.userId)) + ' to local disk.'
+        );
+        try {
+          const res = await apiRequest('POST', '/backup/requests/' + encodeURIComponent(String(req.id)) + '/approve', {});
+          if (epoch !== sessionEpoch) return;
+          if (res.status === 401 || res.status === 403) {
+            lockConsole('Backup API key was rejected by the server.');
+            return;
+          }
+          if (!res.ok) {
+            showBanner(
+              'error',
+              'Approve failed (' + res.status + ')',
+              (res.data && res.data.error) || 'Could not approve backup request.'
+            );
+            await refreshAll();
+            return;
+          }
+          const approved = res.data.request;
+          const snap = approved && approved.snapshot;
+          const detail = snap
+            ? snap.filename + ' (' + snap.counts.users + ' user, ' + snap.counts.messages + ' messages, ' + formatBytes(snap.bytes) + ')'
+            : 'Snapshot saved to local disk.';
+          showBanner('success', 'Approved backup request #' + req.id + ' (' + (req.username || ('User #' + req.userId)) + ')', detail);
+          await refreshAll();
+        } catch (err) {
+          if (epoch !== sessionEpoch) return;
+          showBanner('error', 'Approve failed', err instanceof Error ? err.message : 'Network error');
+        } finally {
+          if (epoch === sessionEpoch) {
+            decidingRequestIds.delete(req.id);
+            syncRequestButtons();
+          }
+        }
+      }
+
+      function openRejectDialog(req) {
+        if (!apiKey || decidingRequestIds.has(req.id)) return;
+        pendingRejectRequest = req;
+        rejectDialogTarget.textContent =
+          'Reject backup request #' + req.id + ' from ' + (req.username || 'user') + ' (User #' + req.userId + '). No snapshot file will be written.';
+        rejectReasonInput.value = '';
+        rejectDialog.returnValue = '';
+        rejectDialog.showModal();
+      }
+
+      async function executeRejectRequest(req, reason) {
+        if (!apiKey || decidingRequestIds.has(req.id)) return;
+        const epoch = sessionEpoch;
+        decidingRequestIds.add(req.id);
+        syncRequestButtons();
+        try {
+          const payload = reason ? { reason } : {};
+          const res = await apiRequest('POST', '/backup/requests/' + encodeURIComponent(String(req.id)) + '/reject', payload);
+          if (epoch !== sessionEpoch) return;
+          if (res.status === 401 || res.status === 403) {
+            lockConsole('Backup API key was rejected by the server.');
+            return;
+          }
+          if (!res.ok) {
+            showBanner(
+              'error',
+              'Reject failed (' + res.status + ')',
+              (res.data && res.data.error) || 'Could not reject backup request.'
+            );
+            await refreshAll();
+            return;
+          }
+          showBanner(
+            'success',
+            'Rejected backup request #' + req.id + ' (' + (req.username || ('User #' + req.userId)) + ')',
+            reason ? ('Reason: ' + reason) : 'No reason provided. No snapshot file was created.'
+          );
+          await refreshAll();
+        } catch (err) {
+          if (epoch !== sessionEpoch) return;
+          showBanner('error', 'Reject failed', err instanceof Error ? err.message : 'Network error');
+        } finally {
+          if (epoch === sessionEpoch) {
+            decidingRequestIds.delete(req.id);
+            syncRequestButtons();
+          }
+        }
+      }
+
       async function refreshAll() {
         if (!apiKey) return;
         if (isRefreshing) {
@@ -1478,13 +1919,18 @@ export function renderBackupDashboardHtml(): string {
         refreshBtn.disabled = true;
         refreshBtn.textContent = 'Refreshing...';
         try {
-          const [healthRes, listRes] = await Promise.all([
+          const [healthRes, listRes, requestsRes] = await Promise.all([
             apiRequest('GET', '/health'),
             apiRequest('GET', '/backups'),
+            apiRequest('GET', '/backup/requests'),
           ]);
           if (epoch !== sessionEpoch) return;
 
-          if (healthRes.status === 401 || healthRes.status === 403 || listRes.status === 401 || listRes.status === 403) {
+          if (
+            healthRes.status === 401 || healthRes.status === 403 ||
+            listRes.status === 401 || listRes.status === 403 ||
+            requestsRes.status === 401 || requestsRes.status === 403
+          ) {
             lockConsole('Backup API key was rejected by the server.');
             return;
           }
@@ -1500,6 +1946,16 @@ export function renderBackupDashboardHtml(): string {
             renderSnapshots(listRes.data.backups);
           } else {
             syncError = (listRes.data && listRes.data.error) || ('Failed to load snapshots (' + listRes.status + ').');
+          }
+
+          if (requestsRes.ok && Array.isArray(requestsRes.data.pending) && Array.isArray(requestsRes.data.recent)) {
+            requestsError.hidden = true;
+            renderRequests(requestsRes.data.pending, requestsRes.data.recent);
+          } else {
+            requestsErrorText.textContent =
+              (requestsRes.data && requestsRes.data.error) ||
+              ('Could not load backup requests (' + requestsRes.status + '). Local snapshots remain available below.');
+            requestsError.hidden = false;
           }
 
           const checkedAt = new Date().toLocaleTimeString([], { hour12: false });
@@ -1901,6 +2357,24 @@ export function renderBackupDashboardHtml(): string {
 
       opBannerDismiss.addEventListener('click', () => {
         hideBanner();
+      });
+
+      rejectReasonInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          rejectForm.requestSubmit(rejectConfirmBtn);
+        }
+      });
+
+      rejectDialog.addEventListener('close', () => {
+        const choice = rejectDialog.returnValue;
+        const req = pendingRejectRequest;
+        const reason = rejectReasonInput.value.trim();
+        rejectDialog.returnValue = '';
+        pendingRejectRequest = null;
+        if (choice === 'confirm' && req) {
+          void executeRejectRequest(req, reason);
+        }
       });
 
       restoreDialog.addEventListener('close', () => {

@@ -239,6 +239,12 @@ textarea:focus-visible {
   color: var(--success);
 }
 
+.alert-warning {
+  background-color: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+
 /* ==================== SCREEN 1: LOGIN VIEW ==================== */
 .login-view {
   min-height: 100dvh;

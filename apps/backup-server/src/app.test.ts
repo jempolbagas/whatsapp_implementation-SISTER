@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import {
   assertWindowsAndLinuxSafeFilename,
+  backupLogs,
+  backupRequests,
   hashPassword,
   messages,
   PRE_SEEDED_USERS,
@@ -13,7 +15,7 @@ import {
   users,
   verifyPassword,
 } from '@wa-sister/shared';
-import type { BackupEnvelope, CloudDb } from '@wa-sister/shared';
+import type { BackupEnvelope, BackupRequestRecord, CloudDb } from '@wa-sister/shared';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { createBackupServer } from './app.js';
@@ -322,6 +324,8 @@ describe('backup-server integration', () => {
 
     const html = await res.text();
     assert.match(html, /Unlock backup storage console/);
+    assert.match(html, /User backup requests/);
+    assert.match(html, /id="reject-dialog"/);
     assert.match(html, /id="restore-summary"/);
     assert.equal(html.includes('ON CONFLICT DO NOTHING'), false);
     assert.equal(html.includes(BACKUP_KEY), false);
@@ -449,5 +453,325 @@ describe('backup-server integration', () => {
     assert.equal(invalidEnvelopeBody.validEnvelope, false);
     assert.equal(invalidEnvelopeBody.checksumValid, false);
     assert.match(invalidEnvelopeBody.error ?? '', /Invalid backup envelope structure/);
+  });
+});
+
+describe('backup-server approval workflow', () => {
+  let pglite: PGlite;
+  let db: CloudDb;
+  let backupDir: string;
+  let backupApp: ReturnType<typeof createBackupServer>;
+
+  before(async () => {
+    pglite = new PGlite();
+    await pglite.exec(SCHEMA_DDL);
+    db = drizzle(pglite) as unknown as CloudDb;
+    backupDir = await mkdtemp(path.join(os.tmpdir(), 'wa-sister-approval-'));
+    backupApp = createBackupServer({ backupDir, db, backupApiKey: BACKUP_KEY });
+
+    const passwordHash = hashPassword('SisterDemo2026!');
+    await db
+      .insert(users)
+      .values(PRE_SEEDED_USERS.map((u) => ({ username: u.username, email: u.email, passwordHash })));
+
+    await db.insert(messages).values([
+      { senderId: 1, recipientId: 2, body: 'bagas -> yasmin' },
+      { senderId: 2, recipientId: 1, body: 'yasmin -> bagas' },
+      { senderId: 3, recipientId: 4, body: 'fathoni -> allia (private)' },
+    ]);
+  });
+
+  after(async () => {
+    await pglite.close();
+    await rm(backupDir, { recursive: true, force: true });
+  });
+
+  it('enforces auth, validates userId, creates pending request, and reuses duplicate pending request', async () => {
+    const noKey = await backupApp.request('/backup/requests', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ userId: 1 }),
+    });
+    assert.equal(noKey.status, 401);
+
+    const wrongKey = await backupApp.request('/backup/requests', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': 'wrong-key' },
+      body: JSON.stringify({ userId: 1 }),
+    });
+    assert.equal(wrongKey.status, 403);
+
+    const unknownUser = await backupApp.request('/backup/requests', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+      body: JSON.stringify({ userId: 9999 }),
+    });
+    assert.equal(unknownUser.status, 404);
+
+    const createdRes = await backupApp.request('/backup/requests', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+      body: JSON.stringify({ userId: 1 }),
+    });
+    assert.equal(createdRes.status, 201);
+    const createdBody = (await createdRes.json()) as {
+      request: BackupRequestRecord;
+      alreadyPending: boolean;
+    };
+    assert.equal(createdBody.alreadyPending, false);
+    assert.equal(createdBody.request.userId, 1);
+    assert.equal(createdBody.request.username, 'bagas');
+    assert.equal(createdBody.request.status, 'pending');
+    assert.equal(createdBody.request.snapshot, null);
+
+    // Duplicate pending request returns 200 and reuses the same pending id
+    const dupRes = await backupApp.request('/backup/requests', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+      body: JSON.stringify({ userId: 1 }),
+    });
+    assert.equal(dupRes.status, 200);
+    const dupBody = (await dupRes.json()) as {
+      request: BackupRequestRecord;
+      alreadyPending: boolean;
+    };
+    assert.equal(dupBody.alreadyPending, true);
+    assert.equal(dupBody.request.id, createdBody.request.id);
+  });
+
+  it('approves a pending request into an isolated user snapshot, logs backup_logs, blocks double-approve, and allows a new request afterward', async () => {
+    const listBefore = await backupApp.request('/backup/requests', {
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(listBefore.status, 200);
+    const beforeBody = (await listBefore.json()) as {
+      pending: BackupRequestRecord[];
+      recent: BackupRequestRecord[];
+    };
+    assert.equal(beforeBody.pending.length, 1);
+    const reqId = beforeBody.pending[0].id;
+
+    const approveRes = await backupApp.request(`/backup/requests/${reqId}/approve`, {
+      method: 'POST',
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(approveRes.status, 200);
+    const approveBody = (await approveRes.json()) as { request: BackupRequestRecord };
+    assert.equal(approveBody.request.status, 'approved');
+    assert.equal(approveBody.request.username, 'bagas');
+    assert.ok(approveBody.request.decidedAt);
+    assert.ok(approveBody.request.snapshot);
+    assert.equal(assertWindowsAndLinuxSafeFilename(approveBody.request.snapshot.filename), true);
+    assert.deepEqual(approveBody.request.snapshot.counts, { users: 1, messages: 2 });
+
+    // Snapshot file is isolated: no passwordHash and no third-party private messages
+    const raw = await readFile(path.join(backupDir, approveBody.request.snapshot.filename), 'utf8');
+    const envelope = JSON.parse(raw) as BackupEnvelope;
+    assert.equal(envelope.scope, 'user');
+    assert.equal(envelope.userId, 1);
+    assert.equal('passwordHash' in envelope.data.users[0], false);
+    assert.equal(
+      envelope.data.messages.some((m) => m.body.includes('private')),
+      false,
+    );
+
+    // Logged in backup_logs
+    const logs = await db
+      .select()
+      .from(backupLogs)
+      .where(eq(backupLogs.filename, approveBody.request.snapshot.filename));
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].scope, 'user');
+    assert.equal(logs[0].requestedByUserId, 1);
+
+    // Double-approve returns 409
+    const doubleApprove = await backupApp.request(`/backup/requests/${reqId}/approve`, {
+      method: 'POST',
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(doubleApprove.status, 409);
+    const doubleBody = (await doubleApprove.json()) as { code: string; status: string };
+    assert.equal(doubleBody.code, 'REQUEST_ALREADY_DECIDED');
+    assert.equal(doubleBody.status, 'approved');
+
+    // User can submit a new pending request after approval
+    const nextRes = await backupApp.request('/backup/requests', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+      body: JSON.stringify({ userId: 1 }),
+    });
+    assert.equal(nextRes.status, 201);
+    const nextBody = (await nextRes.json()) as {
+      request: BackupRequestRecord;
+      alreadyPending: boolean;
+    };
+    assert.equal(nextBody.alreadyPending, false);
+    assert.notEqual(nextBody.request.id, reqId);
+  });
+
+  it('leaves request pending on transient disk write failure and succeeds on retry', async () => {
+    const reqRes = await backupApp.request('/backup/requests', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+      body: JSON.stringify({ userId: 2 }),
+    });
+    assert.equal(reqRes.status, 201);
+    const { request } = (await reqRes.json()) as { request: BackupRequestRecord };
+
+    // Point backupDir to a regular file so mkdir/write fails
+    const blockerFile = path.join(backupDir, 'not-a-directory.txt');
+    await writeFile(blockerFile, 'blocker', 'utf8');
+    const brokenApp = createBackupServer({
+      backupDir: blockerFile,
+      db,
+      backupApiKey: BACKUP_KEY,
+    });
+
+    const failedApprove = await brokenApp.request(`/backup/requests/${request.id}/approve`, {
+      method: 'POST',
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(failedApprove.status, 500);
+
+    // Row must still be pending in DB
+    const [rowAfterFail] = await db
+      .select()
+      .from(backupRequests)
+      .where(eq(backupRequests.id, request.id));
+    assert.equal(rowAfterFail.status, 'pending');
+    assert.equal(rowAfterFail.decidedAt, null);
+
+    // Retry with writable backupDir succeeds
+    const retryApprove = await backupApp.request(`/backup/requests/${request.id}/approve`, {
+      method: 'POST',
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(retryApprove.status, 200);
+    const retryBody = (await retryApprove.json()) as { request: BackupRequestRecord };
+    assert.equal(retryBody.request.status, 'approved');
+    assert.ok(retryBody.request.snapshot);
+  });
+
+  it('rejects requests with and without reason, writes zero snapshot files, blocks double-reject and approve-after-reject, and allows new request afterward', async () => {
+    const filesBefore = (await readdir(backupDir)).filter((name) => name.endsWith('.json'));
+
+    // Reject with reason
+    const req1Res = await backupApp.request('/backup/requests', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+      body: JSON.stringify({ userId: 3 }),
+    });
+    assert.equal(req1Res.status, 201);
+    const { request: req1 } = (await req1Res.json()) as { request: BackupRequestRecord };
+
+    const rejectWithReason = await backupApp.request(`/backup/requests/${req1.id}/reject`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+      body: JSON.stringify({ reason: 'Disk maintenance window' }),
+    });
+    assert.equal(rejectWithReason.status, 200);
+    const r1Body = (await rejectWithReason.json()) as { request: BackupRequestRecord };
+    assert.equal(r1Body.request.status, 'rejected');
+    assert.equal(r1Body.request.username, 'fathoni');
+    assert.equal(r1Body.request.decisionReason, 'Disk maintenance window');
+    assert.equal(r1Body.request.snapshot, null);
+
+    // Double-reject -> 409
+    const doubleReject = await backupApp.request(`/backup/requests/${req1.id}/reject`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+      body: JSON.stringify({ reason: 'Again' }),
+    });
+    assert.equal(doubleReject.status, 409);
+
+    // Approve after reject -> 409
+    const approveAfterReject = await backupApp.request(`/backup/requests/${req1.id}/approve`, {
+      method: 'POST',
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(approveAfterReject.status, 409);
+
+    // Reject without body / reason -> 200 with decisionReason: null
+    const req2Res = await backupApp.request('/backup/requests', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+      body: JSON.stringify({ userId: 3 }),
+    });
+    assert.equal(req2Res.status, 201);
+    const { request: req2 } = (await req2Res.json()) as { request: BackupRequestRecord };
+    assert.notEqual(req2.id, req1.id);
+
+    const rejectNoReason = await backupApp.request(`/backup/requests/${req2.id}/reject`, {
+      method: 'POST',
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(rejectNoReason.status, 200);
+    const r2Body = (await rejectNoReason.json()) as { request: BackupRequestRecord };
+    assert.equal(r2Body.request.status, 'rejected');
+    assert.equal(r2Body.request.decisionReason, null);
+
+    // Zero new snapshot files created by rejections
+    const filesAfter = (await readdir(backupDir)).filter((name) => name.endsWith('.json'));
+    assert.equal(filesAfter.length, filesBefore.length);
+  });
+
+  it('lists pending requests in FIFO order with username and caps recent decided list at 10 in newest-first order', async () => {
+    await pglite.exec('TRUNCATE TABLE backup_requests RESTART IDENTITY');
+
+    // Create 12 decided requests (rejected) so recent list should cap at 10 newest
+    const decidedIds: number[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const createRes = await backupApp.request('/backup/requests', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+        body: JSON.stringify({ userId: 4 }),
+      });
+      assert.equal(createRes.status, 201);
+      const { request } = (await createRes.json()) as { request: BackupRequestRecord };
+      const rejRes = await backupApp.request(`/backup/requests/${request.id}/reject`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+        body: JSON.stringify({ reason: `Reason #${i + 1}` }),
+      });
+      assert.equal(rejRes.status, 200);
+      decidedIds.push(request.id);
+    }
+
+    // Create 3 pending requests for users 5, 2, 1 (in that order)
+    const pendingOrder: number[] = [];
+    for (const userId of [5, 2, 1]) {
+      const res = await backupApp.request('/backup/requests', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-backup-key': BACKUP_KEY },
+        body: JSON.stringify({ userId }),
+      });
+      assert.equal(res.status, 201);
+      const { request } = (await res.json()) as { request: BackupRequestRecord };
+      pendingOrder.push(request.id);
+    }
+
+    const listRes = await backupApp.request('/backup/requests', {
+      headers: { 'x-backup-key': BACKUP_KEY },
+    });
+    assert.equal(listRes.status, 200);
+    const listBody = (await listRes.json()) as {
+      pending: BackupRequestRecord[];
+      recent: BackupRequestRecord[];
+    };
+
+    // Pending is FIFO (oldest first) with usernames
+    assert.deepEqual(
+      listBody.pending.map((r) => r.id),
+      pendingOrder,
+    );
+    assert.deepEqual(
+      listBody.pending.map((r) => r.username),
+      [PRE_SEEDED_USERS[4].username, PRE_SEEDED_USERS[1].username, PRE_SEEDED_USERS[0].username],
+    );
+
+    // Recent is capped at 10, newest decided first
+    assert.equal(listBody.recent.length, 10);
+    assert.equal(listBody.recent[0].id, decidedIds[11]);
+    assert.equal(listBody.recent[9].id, decidedIds[2]);
   });
 });
